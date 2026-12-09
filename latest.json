@@ -3,7 +3,7 @@
     "file": "bundle.tar",
     "sha256": "ff950a8e25cbab962802def9f90b70f0f7b8b8d004265d516b365a7167d05c98"
   },
-  "commit": "37d5113791604e5e01de88bdc17e3c0a5d556db6",
+  "commit": "412d56ff1b7b72368ea7c11fe8d4b041a393fd9c",
   "dependencies": {},
   "dirty": false,
   "entries": {
@@ -24,7 +24,7 @@
               },
               {
                 "name": "scroll",
-                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number, arg2: number, arg3?: boolean | void) => void"
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number, arg2: number, arg3?: boolean | undefined) => void"
               },
               {
                 "name": "pointer",
@@ -40,7 +40,7 @@
               },
               {
                 "name": "image",
-                "type": "(arg0: number) => { \"mime\": string; \"__ziranImage\": number; } | void"
+                "type": "(arg0: number) => { \"mime\": string; \"__ziranImage\": number; } | undefined"
               },
               {
                 "name": "frame",
@@ -87,9 +87,9 @@
       },
       "file": "terminal.zx",
       "interface": "terminal.zx.d.ts",
-      "interface_sha256": "fdd4684348cd106c3dc3715582aab7ea92c7ac8e716e6831434110ea7068be41",
+      "interface_sha256": "10a56d42395cc6123fd049c3cff90a62c0f5878e7bdb591c2b75679df18e49da",
       "kind": "library",
-      "sha256": "6932d9bb81970edaa9583c13e4a9ff5d0b4395915ec50180a545c2ddd4d11746",
+      "sha256": "dabe9b7c9a553cfb2789824ef737ee4cef7bfaf0e20b9058c6709f3de9dd7b27",
       "source": "terminal.ts"
     }
   },
@@ -108,8 +108,8 @@
   },
   "name": "ziran/terminal",
   "toolchain": {
-    "commit": "39b6b8b54309910287eb9a9ae21ae36cfbe7ecb0",
-    "compiler_sha256": "8807df313b44eb0c10745836a459ab4c3150498c7eb6cc76f0befff30ca21866",
+    "commit": "62c1729ab6dea8c62a016c5e832598587e6605b0",
+    "compiler_sha256": "c76d86d2ce6106757d34e4fcce530e9e6c609cd65d0e76f847e9b61453833516",
     "repository": "ziran/tao",
     "ziran_sha256": "840363c61122ea2f83415205eb6d8d645bb4adc4c9b4e738528b6a0136156308"
   }
