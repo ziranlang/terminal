@@ -1,0 +1,7 @@
+{
+  "register": "zx_terminal_register",
+  "native": {
+    "sources": ["pty.c", "screen.c", "draw.c", "bindings.c"],
+    "packages": ["vterm", "pangocairo", "fontconfig"]
+  }
+}

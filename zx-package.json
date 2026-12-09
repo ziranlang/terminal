@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "name": "ziran/terminal",
+  "description": "Native VT screen, scrollback and pseudoterminal sessions.",
+  "entries": { "terminal": { "source": "terminal.ts", "kind": "library" } },
+  "hosts": { "native": "native.json", "include": ["terminal.h"] }
+}

@@ -1,0 +1,470 @@
+#include "terminal.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+__attribute__((weak)) const char *platform_clipboard_read_sync(void);
+
+static TerminalLine *history_line(Terminal *term, int index) {
+  return &term->history[(term->history_start + index) % term->history_limit];
+}
+
+static int clear_history(void *user) {
+  Terminal *term = user;
+  for (int i = 0; i < term->history_count; i++) {
+    g_free(history_line(term, i)->cells);
+  }
+  term->history_start = term->history_count = term->offset = 0;
+  term->selected = term->selecting = false;
+  term->dirty = true;
+  return 1;
+}
+
+void terminal_history_limit(Terminal *term, int limit) {
+  if (limit == term->history_limit) {
+    return;
+  }
+  int preserve = MIN(limit, term->history_count);
+  TerminalLine *replacement = g_new0(TerminalLine, limit);
+  for (int i = 0; i < term->history_count - preserve; i++) {
+    g_free(history_line(term, i)->cells);
+  }
+  for (int i = 0; i < preserve; i++) {
+    replacement[i] = *history_line(term, term->history_count - preserve + i);
+  }
+  g_free(term->history);
+  term->history = replacement;
+  term->history_limit = limit;
+  term->history_count = preserve;
+  term->history_start = 0;
+  term->offset = MIN(term->offset, preserve);
+  term->dirty = true;
+}
+
+static int push_line(int columns, const VTermScreenCell *cells, void *user) {
+  Terminal *term = user;
+  if (term->alternate) {
+    return 0;
+  }
+  if (term->selected || term->selecting) {
+    term->anchor.row--;
+    term->caret.row--;
+  }
+  if (!term->history_limit) {
+    return 0;
+  }
+  if (term->history_count == term->history_limit) {
+    g_free(history_line(term, 0)->cells);
+    term->history_start = (term->history_start + 1) % term->history_limit;
+    term->history_count--;
+  }
+  const VTermLineInfo *info = vterm_state_get_lineinfo(term->state, 0);
+  *history_line(term, term->history_count++) = (TerminalLine){
+      g_memdup2(cells, columns * sizeof *cells), columns, info && info->continuation};
+  if (term->offset) {
+    term->offset = MIN(term->offset + 1, term->history_count);
+  }
+  return 1;
+}
+
+static int pop_line(int columns, VTermScreenCell *cells, void *user) {
+  Terminal *term = user;
+  if (term->alternate || !term->history_count) {
+    return 0;
+  }
+  TerminalLine *line = history_line(term, --term->history_count);
+  int width = MIN(line->columns, columns);
+  memcpy(cells, line->cells, width * sizeof *cells);
+  for (int i = width; i < columns; i++) {
+    cells[i] = (VTermScreenCell){.width = 1};
+    vterm_state_get_default_colors(term->state, &cells[i].fg, &cells[i].bg);
+  }
+  if (width > 0 && cells[width - 1].width == 2) {
+    cells[width - 1].width = 1;
+  }
+  g_free(line->cells);
+  term->offset = MIN(term->offset, term->history_count);
+  return 1;
+}
+
+static int damage(VTermRect rect, void *user) {
+  (void)rect;
+  ((Terminal *)user)->dirty = true;
+  return 1;
+}
+
+static int move_cursor(VTermPos pos, VTermPos previous, int visible, void *user) {
+  (void)previous;
+  Terminal *term = user;
+  term->cursor = pos;
+  term->cursor_visible = visible;
+  term->dirty = true;
+  return 1;
+}
+
+static int property(VTermProp prop, VTermValue *value, void *user) {
+  Terminal *term = user;
+  switch (prop) {
+  case VTERM_PROP_CURSORVISIBLE:
+    term->cursor_visible = value->boolean;
+    break;
+  case VTERM_PROP_CURSORBLINK:
+    term->cursor_blink = value->boolean;
+    break;
+  case VTERM_PROP_CURSORSHAPE:
+    term->cursor_shape = value->number;
+    break;
+  case VTERM_PROP_ALTSCREEN:
+    term->alternate = value->boolean;
+    term->offset = 0;
+    term->selected = term->selecting = false;
+    break;
+  case VTERM_PROP_MOUSE:
+    term->mouse_mode = value->number;
+    break;
+  case VTERM_PROP_TITLE: {
+    VTermStringFragment part = value->string;
+    if (part.initial) {
+      term->title_length = 0;
+    }
+    size_t take = MIN(part.len, sizeof term->title - term->title_length - 1);
+    if (take) {
+      memcpy(term->title + term->title_length, part.str, take);
+    }
+    term->title_length += take;
+    term->title[term->title_length] = 0;
+    break;
+  }
+  default:
+    break;
+  }
+  term->dirty = true;
+  return 1;
+}
+
+static void reply(const char *bytes, size_t length, void *user) {
+  terminal_queue(user, bytes, length);
+}
+
+static int osc_selection_set(VTermSelectionMask mask, VTermStringFragment part,
+                             void *user) {
+  Terminal *term = user;
+  if (!(mask & (VTERM_SELECTION_CLIPBOARD | VTERM_SELECTION_SELECT))) {
+    return 0;
+  }
+  if (part.initial) {
+    g_string_truncate(term->clipboard_input, 0);
+  }
+  if (part.len && term->clipboard_input->len <= 1024 * 1024) {
+    g_string_append_len(term->clipboard_input, part.str, part.len);
+  }
+  if (part.final && term->clipboard_input->len <= 1024 * 1024) {
+    g_free(term->clipboard_write);
+    term->clipboard_write =
+        g_utf8_make_valid(term->clipboard_input->str, term->clipboard_input->len);
+  }
+  return 1;
+}
+
+static int osc_selection_query(VTermSelectionMask mask, void *user) {
+  Terminal *term = user;
+  const char *clipboard = term->clipboard_write;
+  if (!clipboard && platform_clipboard_read_sync) {
+    clipboard = platform_clipboard_read_sync();
+  }
+  if (!clipboard) {
+    clipboard = "";
+  }
+  char target = 'c';
+  if (!(mask & VTERM_SELECTION_CLIPBOARD)) {
+    if (mask & VTERM_SELECTION_PRIMARY) {
+      target = 'p';
+    } else if (mask & VTERM_SELECTION_SECONDARY) {
+      target = 'q';
+    } else if (mask & VTERM_SELECTION_SELECT) {
+      target = 's';
+    }
+  }
+  size_t length = strlen(clipboard);
+  gchar *encoded =
+      g_base64_encode((const guchar *)clipboard, length <= 1024 * 1024 ? length : 0);
+  gchar *response = g_strdup_printf("\033]52;%c;%s\033\\", target, encoded);
+  terminal_queue(term, response, strlen(response));
+  g_free(response);
+  g_free(encoded);
+  return 1;
+}
+
+static const VTermScreenCallbacks screen_callbacks = {
+    .damage = damage,
+    .movecursor = move_cursor,
+    .settermprop = property,
+    .sb_pushline = push_line,
+    .sb_popline = pop_line,
+    .sb_clear = clear_history,
+};
+static const VTermSelectionCallbacks selection_callbacks = {
+    .set = osc_selection_set,
+    .query = osc_selection_query,
+};
+
+bool terminal_open(Terminal *term, const char *shell, const char *cwd,
+                   const char *command, int history) {
+  term->fd = term->status = -1;
+  term->rows = 24;
+  term->columns = 80;
+  term->output = g_byte_array_new();
+  term->clipboard_input = g_string_new(NULL);
+  term->vt = vterm_new(term->rows, term->columns);
+  if (!term->vt) {
+    return false;
+  }
+  term->state = vterm_obtain_state(term->vt);
+  term->screen = vterm_obtain_screen(term->vt);
+  terminal_history_limit(term, history);
+  vterm_set_utf8(term->vt, 1);
+  vterm_output_set_callback(term->vt, reply, term);
+  vterm_screen_set_callbacks(term->screen, &screen_callbacks, term);
+  vterm_state_set_selection_callbacks(term->state, &selection_callbacks, term, NULL,
+                                      4096);
+  vterm_screen_enable_altscreen(term->screen, 1);
+  vterm_screen_enable_reflow(term->screen, true);
+  vterm_screen_set_damage_merge(term->screen, VTERM_DAMAGE_SCREEN);
+  vterm_screen_reset(term->screen, 1);
+  term->cursor_shape = 0;
+  return terminal_spawn(term, shell, cwd, command);
+}
+
+void terminal_close(Terminal *term) {
+  terminal_stop(term);
+  if (term->vt) {
+    vterm_free(term->vt);
+  }
+  clear_history(term);
+  g_free(term->history);
+  g_free(term->font);
+  g_free(term->cwd);
+  g_free(term->pixels);
+  g_free(term->clipboard_write);
+  g_string_free(term->clipboard_input, TRUE);
+  g_byte_array_unref(term->output);
+  g_free(term);
+}
+
+void terminal_scroll(Terminal *term, int rows) {
+  int next = CLAMP(term->offset + rows, 0, term->alternate ? 0 : term->history_count);
+  if (next != term->offset) {
+    term->offset = next;
+    term->dirty = true;
+  }
+}
+
+void terminal_cell(Terminal *term, TerminalPoint point, VTermScreenCell *cell) {
+  if (point.row >= 0 && point.row < term->rows && point.column < term->columns) {
+    *cell = (VTermScreenCell){0};
+    vterm_screen_get_cell(term->screen, (VTermPos){point.row, point.column}, cell);
+    return;
+  }
+  if (point.row < 0 && point.row >= -term->history_count) {
+    TerminalLine *line = history_line(term, term->history_count + point.row);
+    if (point.column < line->columns) {
+      *cell = line->cells[point.column];
+      return;
+    }
+  }
+  *cell = (VTermScreenCell){.width = 1};
+  vterm_state_get_default_colors(term->state, &cell->fg, &cell->bg);
+  cell->fg.type |= VTERM_COLOR_DEFAULT_FG;
+  cell->bg.type |= VTERM_COLOR_DEFAULT_BG;
+}
+
+static bool before(TerminalPoint a, TerminalPoint b) {
+  return a.row < b.row || (a.row == b.row && a.column < b.column);
+}
+
+static void ordered(Terminal *term, TerminalPoint *first, TerminalPoint *last) {
+  bool forward = before(term->anchor, term->caret);
+  *first = forward ? term->anchor : term->caret;
+  *last = forward ? term->caret : term->anchor;
+}
+
+bool terminal_is_selected(Terminal *term, TerminalPoint p) {
+  if (!term->selected) {
+    return false;
+  }
+  TerminalPoint first, last;
+  ordered(term, &first, &last);
+  return !before(p, first) && !before(last, p);
+}
+
+static int row_width(Terminal *term, int row);
+static bool continued(Terminal *term, int row);
+
+static int word_class(Terminal *term, int row, int column) {
+  VTermScreenCell cell;
+  terminal_cell(term, (TerminalPoint){row, column}, &cell);
+  gunichar c = cell.chars[0];
+  if (!c || g_unichar_isspace(c)) {
+    return 0;
+  }
+  return g_unichar_isalnum(c) || c == '_' || c == UINT32_MAX ? 1 : 2;
+}
+
+void terminal_select(Terminal *term, int x, int y, int mode) {
+  if (mode == 4) {
+    term->dirty |= term->selected;
+    term->selected = term->selecting = false;
+    return;
+  }
+  if (!term->cell_width || !term->cell_height || (mode == 1 && !term->selecting)) {
+    return;
+  }
+  TerminalPoint point = {CLAMP((y - 4) / term->cell_height, 0, term->rows - 1) -
+                             term->offset,
+                         CLAMP((x - 6) / term->cell_width, 0, term->columns - 1)};
+  if (mode == 0) {
+    term->selecting = true;
+    term->selected = false;
+    term->anchor = term->caret = point;
+  } else if (mode == 3) {
+    term->anchor = (TerminalPoint){term->alternate ? 0 : -term->history_count, 0};
+    term->caret = (TerminalPoint){term->rows - 1, term->columns - 1};
+    term->selected = true;
+    term->selecting = false;
+  } else if (mode == 6 || mode == 7) {
+    int width = row_width(term, point.row);
+    if (mode == 6) {
+      int first = MIN(point.column, width - 1), last = first;
+      int category = word_class(term, point.row, first);
+      while (first > 0 && word_class(term, point.row, first - 1) == category) {
+        first--;
+      }
+      while (last + 1 < width && word_class(term, point.row, last + 1) == category) {
+        last++;
+      }
+      term->anchor = (TerminalPoint){point.row, first};
+      term->caret = (TerminalPoint){point.row, last};
+    } else {
+      int start = point.row, end = point.row;
+      int oldest = term->alternate ? 0 : -term->history_count;
+      while (start > oldest && continued(term, start)) {
+        start--;
+      }
+      while (end + 1 < term->rows && continued(term, end + 1)) {
+        end++;
+      }
+      term->anchor = (TerminalPoint){start, 0};
+      term->caret = (TerminalPoint){end, row_width(term, end) - 1};
+    }
+    term->selected = true;
+    term->selecting = false;
+  } else if (term->selecting) {
+    term->caret = point;
+    term->selected = before(term->anchor, point) || before(point, term->anchor);
+    term->selecting = mode == 1;
+  }
+  term->dirty = true;
+}
+
+static int row_width(Terminal *term, int row) {
+  return row < 0 ? history_line(term, term->history_count + row)->columns
+                 : term->columns;
+}
+
+static bool continued(Terminal *term, int row) {
+  if (row < 0) {
+    return history_line(term, term->history_count + row)->wrapped;
+  }
+  const VTermLineInfo *info = vterm_state_get_lineinfo(term->state, row);
+  return info && info->continuation;
+}
+
+static void append_cell(GString *text, const VTermScreenCell *cell) {
+  if (cell->chars[0] == UINT32_MAX) {
+    return;
+  }
+  if (!cell->chars[0]) {
+    g_string_append_c(text, ' ');
+  }
+  for (size_t i = 0; i < G_N_ELEMENTS(cell->chars) && cell->chars[i]; i++) {
+    g_string_append_unichar(text, cell->chars[i]);
+  }
+}
+
+char *terminal_selection(Terminal *term) {
+  GString *text = g_string_new(NULL);
+  if (!term->selected) {
+    return g_string_free(text, FALSE);
+  }
+  TerminalPoint first, last;
+  ordered(term, &first, &last);
+  for (int row = MAX(first.row, -term->history_count); row <= last.row; row++) {
+    size_t start = text->len;
+    int width = row_width(term, row);
+    int end = row == last.row ? MIN(last.column + 1, width) : width;
+    for (int col = row == first.row ? first.column : 0; col < end; col++) {
+      VTermScreenCell cell;
+      terminal_cell(term, (TerminalPoint){row, col}, &cell);
+      append_cell(text, &cell);
+    }
+    bool wrap = row < last.row && continued(term, row + 1);
+    if (!wrap) {
+      while (text->len > start && text->str[text->len - 1] == ' ') {
+        g_string_truncate(text, text->len - 1);
+      }
+      if (row < last.row) {
+        g_string_append_c(text, '\n');
+      }
+    }
+  }
+  return g_string_free(text, FALSE);
+}
+
+bool terminal_find(Terminal *term, const char *query, int direction) {
+  if (!*query) {
+    return false;
+  }
+  char *folded = g_utf8_strdown(query, -1);
+  bool sensitive = strcmp(query, folded) != 0;
+  const char *needle = sensitive ? query : folded;
+  int oldest = term->alternate ? 0 : -term->history_count;
+  int count = term->rows - oldest;
+  int origin = term->selected ? term->caret.row + direction : -term->offset;
+  GString *text = g_string_new(NULL);
+  GArray *columns = g_array_new(FALSE, FALSE, sizeof(int));
+  bool found = false;
+  for (int step = 0; step < count; step++) {
+    int row = oldest + ((origin - oldest + step * direction) % count + count) % count;
+    g_string_truncate(text, 0);
+    g_array_set_size(columns, 0);
+    int width = row_width(term, row);
+    for (int col = 0; col < width; col++) {
+      VTermScreenCell cell;
+      terminal_cell(term, (TerminalPoint){row, col}, &cell);
+      if (!sensitive) {
+        for (size_t i = 0; i < G_N_ELEMENTS(cell.chars) && cell.chars[i]; i++) {
+          cell.chars[i] = g_unichar_tolower(cell.chars[i]);
+        }
+      }
+      append_cell(text, &cell);
+      while (columns->len < text->len) {
+        g_array_append_val(columns, col);
+      }
+    }
+    const char *match =
+        direction < 0 ? g_strrstr(text->str, needle) : strstr(text->str, needle);
+    if (match) {
+      size_t begin = match - text->str;
+      term->anchor = (TerminalPoint){row, g_array_index(columns, int, begin)};
+      term->caret =
+          (TerminalPoint){row, g_array_index(columns, int, begin + strlen(needle) - 1)};
+      term->selected = term->dirty = found = true;
+      term->offset = MAX(0, -row);
+      break;
+    }
+  }
+  g_array_unref(columns);
+  g_string_free(text, TRUE);
+  g_free(folded);
+  return found;
+}
