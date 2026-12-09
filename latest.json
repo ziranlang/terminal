@@ -1,0 +1,116 @@
+{
+  "bundle": {
+    "file": "bundle.tar",
+    "sha256": "ff950a8e25cbab962802def9f90b70f0f7b8b8d004265d516b365a7167d05c98"
+  },
+  "commit": "37d5113791604e5e01de88bdc17e3c0a5d556db6",
+  "dependencies": {},
+  "dirty": false,
+  "entries": {
+    "terminal": {
+      "api": {
+        "entry": -1,
+        "functions": 13,
+        "modules": [
+          {
+            "exports": [
+              {
+                "name": "find",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number, arg2: string, arg3: number) => boolean"
+              },
+              {
+                "name": "selection",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number) => string"
+              },
+              {
+                "name": "scroll",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number, arg2: number, arg3?: boolean | void) => void"
+              },
+              {
+                "name": "pointer",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number, arg2: number, arg3: number, arg4: number, arg5: number, arg6: number) => boolean"
+              },
+              {
+                "name": "paste",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number, arg2: string) => void"
+              },
+              {
+                "name": "key",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number, arg2: string, arg3: number, arg4: number) => boolean"
+              },
+              {
+                "name": "image",
+                "type": "(arg0: number) => { \"mime\": string; \"__ziranImage\": number; } | void"
+              },
+              {
+                "name": "frame",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number, arg2: number, arg3: number, arg4: boolean) => number"
+              },
+              {
+                "name": "profile",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number, arg2: { \"allowBold\": boolean; \"cursorShape\": number; \"selectionBackground\": number; \"selectionForeground\": number; \"cursor\": number; \"background\": number; \"foreground\": number; \"history\": number; \"size\": number; \"font\": string; }) => boolean"
+              },
+              {
+                "name": "directory",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number) => string"
+              },
+              {
+                "name": "poll",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number) => { \"clipboard\": string | null; \"status\": number; \"title\": string; } | null"
+              },
+              {
+                "name": "close",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: number) => void"
+              },
+              {
+                "name": "open",
+                "type": "(arg0: { \"__terminalPool\": true; }, arg1: string, arg2: string, arg3: string, arg4: number) => number"
+              },
+              {
+                "name": "writeConfig",
+                "type": "(arg0: string) => boolean"
+              },
+              {
+                "name": "readConfig",
+                "type": "() => string | null"
+              },
+              {
+                "name": "create",
+                "type": "() => { \"__terminalPool\": true; }"
+              }
+            ],
+            "id": "terminal.ts"
+          }
+        ],
+        "services": [],
+        "view": -1
+      },
+      "file": "terminal.zx",
+      "interface": "terminal.zx.d.ts",
+      "interface_sha256": "fdd4684348cd106c3dc3715582aab7ea92c7ac8e716e6831434110ea7068be41",
+      "kind": "library",
+      "sha256": "6932d9bb81970edaa9583c13e4a9ff5d0b4395915ec50180a545c2ddd4d11746",
+      "source": "terminal.ts"
+    }
+  },
+  "format": 1,
+  "hosts": {
+    "files": {
+      "bindings.c": "1451721b2ee27aab8193955c157f056c180f4f1b73b7efe39913cc869960285d",
+      "draw.c": "1f9a16d6c76ee264705166afe81291d55bb0977f62a480e19a06cff400d1b810",
+      "native.json": "3d96776ccea312b8fe02919dfc4a6ac4a8303a57d8986dce1b4b53a8519ff7f4",
+      "pty.c": "680413be54d39438281304f31fd9495a376f3d078c2913614c896cca7838fd50",
+      "screen.c": "d0c509cbde4eaf1c1c4d7539b909fba0f872f9e28492c62a215a39a8e40ab38d",
+      "terminal.h": "64f96f07d36dd579543e077b94dc42417ac73efd0bd5357c98b089450474eb7c"
+    },
+    "native": "native.json",
+    "service": null
+  },
+  "name": "ziran/terminal",
+  "toolchain": {
+    "commit": "39b6b8b54309910287eb9a9ae21ae36cfbe7ecb0",
+    "compiler_sha256": "8807df313b44eb0c10745836a459ab4c3150498c7eb6cc76f0befff30ca21866",
+    "repository": "ziran/tao",
+    "ziran_sha256": "840363c61122ea2f83415205eb6d8d645bb4adc4c9b4e738528b6a0136156308"
+  }
+}
