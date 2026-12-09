@@ -120,9 +120,7 @@ void terminal_resize(Terminal *term, int rows, int columns) {
     return;
   }
   term->selected = term->selecting = false;
-  vterm_set_size(term->vt, rows, columns);
-  term->rows = rows;
-  term->columns = columns;
+  terminal_screen_resize(term, rows, columns);
   if (term->fd >= 0) {
     struct winsize size = {.ws_row = rows,
                            .ws_col = columns,

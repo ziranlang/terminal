@@ -4,6 +4,8 @@
 #include <sys/types.h>
 #include <vterm.h>
 
+#define TERMINAL_MAX_ROWS 512
+
 typedef struct {
   VTermScreenCell *cells;
   int columns;
@@ -23,6 +25,9 @@ typedef struct {
   VTermState *state;
   int rows, columns, history_limit, history_count, history_start, offset;
   TerminalLine *history;
+  int pushed_rows;
+  bool line_continuation[TERMINAL_MAX_ROWS];
+  bool resizing;
   bool dirty, alternate, cursor_visible, cursor_blink, blink_on, selecting, selected;
   int cursor_shape, mouse_mode;
   TerminalPoint anchor, caret;
@@ -49,6 +54,7 @@ void terminal_stop(Terminal *);
 void terminal_close(Terminal *);
 void terminal_pump(Terminal *);
 void terminal_resize(Terminal *, int rows, int columns);
+void terminal_screen_resize(Terminal *, int rows, int columns);
 void terminal_queue(Terminal *, const char *, size_t);
 char *terminal_cwd(Terminal *);
 void terminal_history_limit(Terminal *, int);

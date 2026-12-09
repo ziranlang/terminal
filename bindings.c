@@ -185,7 +185,7 @@ static ZxValue frame(Pool *pool, Terminal *term, const ZxValue *args, size_t cou
     term->height = height;
     term->dirty = true;
   }
-  int rows = CLAMP((height - 8) / term->cell_height, 1, 512);
+  int rows = CLAMP((height - 8) / term->cell_height, 1, TERMINAL_MAX_ROWS);
   int columns = CLAMP((width - 12) / term->cell_width, 1, 1024);
   terminal_resize(term, rows, columns);
   if (term->dirty && terminal_draw(term)) {

@@ -58,9 +58,11 @@ static int push_line(int columns, const VTermScreenCell *cells, void *user) {
     term->history_start = (term->history_start + 1) % term->history_limit;
     term->history_count--;
   }
-  const VTermLineInfo *info = vterm_state_get_lineinfo(term->state, 0);
-  *history_line(term, term->history_count++) = (TerminalLine){
-      g_memdup2(cells, columns * sizeof *cells), columns, info && info->continuation};
+  bool wrapped =
+      term->pushed_rows < term->rows && term->line_continuation[term->pushed_rows];
+  term->pushed_rows++;
+  *history_line(term, term->history_count++) =
+      (TerminalLine){g_memdup2(cells, columns * sizeof *cells), columns, wrapped};
   if (term->offset) {
     term->offset = MIN(term->offset + 1, term->history_count);
   }
@@ -87,10 +89,30 @@ static int pop_line(int columns, VTermScreenCell *cells, void *user) {
   return 1;
 }
 
+// libvterm 0.3.3 moves the line metadata before calling sb_pushline.
+// Keep the continuation bits from before the move until it has pushed the rows.
+static void remember_lines(Terminal *term, int start, int end) {
+  for (int row = start; row < MIN(end, term->rows); row++) {
+    term->line_continuation[row] =
+        vterm_state_get_lineinfo(term->state, row)->continuation;
+  }
+}
+
 static int damage(VTermRect rect, void *user) {
-  (void)rect;
-  ((Terminal *)user)->dirty = true;
+  Terminal *term = user;
+  if (!term->alternate && !term->resizing) {
+    remember_lines(term, rect.start_row,
+                   rect.end_row + (rect.end_col == term->columns));
+  }
+  term->dirty = true;
   return 1;
+}
+
+static int move_rect(VTermRect dest, VTermRect src, void *user) {
+  (void)src;
+  Terminal *term = user;
+  term->pushed_rows = 0;
+  return damage(dest, user);
 }
 
 static int move_cursor(VTermPos pos, VTermPos previous, int visible, void *user) {
@@ -197,6 +219,7 @@ static int osc_selection_query(VTermSelectionMask mask, void *user) {
 
 static const VTermScreenCallbacks screen_callbacks = {
     .damage = damage,
+    .moverect = move_rect,
     .movecursor = move_cursor,
     .settermprop = property,
     .sb_pushline = push_line,
@@ -229,10 +252,22 @@ bool terminal_open(Terminal *term, const char *shell, const char *cwd,
                                       4096);
   vterm_screen_enable_altscreen(term->screen, 1);
   vterm_screen_enable_reflow(term->screen, true);
-  vterm_screen_set_damage_merge(term->screen, VTERM_DAMAGE_SCREEN);
+  vterm_screen_set_damage_merge(term->screen, VTERM_DAMAGE_CELL);
   vterm_screen_reset(term->screen, 1);
   term->cursor_shape = 0;
   return terminal_spawn(term, shell, cwd, command);
+}
+
+void terminal_screen_resize(Terminal *term, int rows, int columns) {
+  term->resizing = true;
+  vterm_set_size(term->vt, rows, columns);
+  term->rows = rows;
+  term->columns = columns;
+  term->pushed_rows = 0;
+  term->resizing = false;
+  if (!term->alternate) {
+    remember_lines(term, 0, rows);
+  }
 }
 
 void terminal_close(Terminal *term) {
