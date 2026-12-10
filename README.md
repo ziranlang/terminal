@@ -7,25 +7,22 @@ sessions in a pool and poll each session while displaying the active one.
 The module closes child processes and frees their screen history when a
 session or pool closes.
 
-The native provider uses libvterm 0.3.3 or newer, PangoCairo and Fontconfig.
+The native provider builds the pinned Ziran libvterm fork with the module.
+The fork provides independent ambiguous-width policies and OSC 8 cell
+metadata. The pinned revision and upstream license are in `vendor/libvterm`.
 Kryon Terminal is the desktop consumer at `apps/kryon/terminal`.
 
 ## Linux build prerequisites
 
-On Debian trixie, install `libvterm-dev`, `libpango1.0-dev`,
-`libfontconfig1-dev` and `pkg-config`. On other distributions use the
-corresponding development packages. Before building, verify that the C
-compiler can discover all three libraries:
+On Debian trixie, install `libpango1.0-dev`, `libfontconfig1-dev` and
+`pkg-config`. On other distributions use the corresponding development
+packages. Verify the build dependencies with this command.
 
 ```sh
-pkg-config --atleast-version=0.3.3 vterm
-pkg-config --cflags --libs vterm pangocairo fontconfig
+pkg-config --cflags --libs pangocairo fontconfig
 ```
 
-For a private libvterm installation, set `PKG_CONFIG_PATH` to the directory
-containing its `vterm.pc` before running `ziran build --target native`. Set
-`LD_LIBRARY_PATH` to the directory containing its `libvterm.so.0` before
-launching if that directory is outside the dynamic linker's search path.
-For an extracted distribution package, update paths in `vterm.pc` (`prefix`,
-or `libdir` and `includedir`) to point into the extracted `usr` directory. Use the same pkg-config checks
-for CI images and private builds.
+When updating libvterm, import `LICENSE`, `include/`, `src/`, and
+`tbl2inc_c.pl` from the new fork revision, then regenerate each
+`src/encoding/*.inc` with the fork's `perl -CSD tbl2inc_c.pl` build rule.
+Update `vendor/libvterm/REVISION` to record the new commit.

@@ -1,7 +1,14 @@
 {
   "register": "zx_terminal_register",
   "native": {
-    "sources": ["pty.c", "screen.c", "draw.c", "bindings.c"],
-    "packages": ["vterm", "pangocairo", "fontconfig"]
+    "sources": [
+      "pty.c", "screen.c", "draw.c", "bindings.c",
+      "vendor/libvterm/src/encoding.c", "vendor/libvterm/src/keyboard.c",
+      "vendor/libvterm/src/mouse.c", "vendor/libvterm/src/parser.c",
+      "vendor/libvterm/src/pen.c", "vendor/libvterm/src/screen.c",
+      "vendor/libvterm/src/state.c", "vendor/libvterm/src/unicode.c",
+      "vendor/libvterm/src/vterm.c"
+    ],
+    "packages": ["pangocairo", "fontconfig"]
   }
 }

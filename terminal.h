@@ -2,7 +2,7 @@
 #define ZIRAN_TERMINAL_H
 #include <glib.h>
 #include <sys/types.h>
-#include <vterm.h>
+#include "vterm.h"
 
 #define TERMINAL_MAX_ROWS 512
 
@@ -46,6 +46,7 @@ typedef struct {
   size_t pixels_length;
   char *clipboard_write;
   GString *clipboard_input;
+  GPtrArray *hyperlinks;
 } Terminal;
 
 bool terminal_open(Terminal *, const char *shell, const char *cwd, const char *command,
@@ -61,6 +62,7 @@ char *terminal_cwd(Terminal *);
 void terminal_history_limit(Terminal *, int);
 void terminal_scroll(Terminal *, int rows);
 void terminal_cell(Terminal *, TerminalPoint, VTermScreenCell *);
+const char *terminal_link_at(Terminal *, int x, int y);
 bool terminal_is_selected(Terminal *, TerminalPoint);
 void terminal_select(Terminal *, int x, int y, int mode);
 char *terminal_selection(Terminal *);

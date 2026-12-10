@@ -19,6 +19,7 @@ export interface Profile {
   selectionBackground: number;
   cursorShape: number;
   allowBold: boolean;
+  ambiguousWidthWide?: boolean;
 }
 
 export const create = native("terminal.create") as () => SessionPool;
@@ -68,7 +69,8 @@ export function profile(pool: SessionPool, id: number, settings: Profile): boole
       settings.selectionForeground,
       settings.selectionBackground,
       settings.cursorShape,
-      settings.allowBold
+      settings.allowBold,
+      settings.ambiguousWidthWide === true
     ]) === true
   );
 }
@@ -137,4 +139,13 @@ export function find(
 
 export function scrollOffset(pool: SessionPool, id: number): number {
   return session(pool, id, 11, []) as number;
+}
+
+export function linkAt(
+  pool: SessionPool,
+  id: number,
+  x: number,
+  y: number
+): string | null {
+  return session(pool, id, 12, [x, y]) as string | null;
 }

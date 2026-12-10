@@ -189,6 +189,7 @@ static ZxValue profile(ZxRuntime *r, Terminal *term, const ZxValue *args,
   term->selection_background = number(args, count, 7, 0, 0xffffff);
   term->default_shape = number(args, count, 8, 1, 3);
   term->allow_bold = count > 9 && zx_truth(args[9]);
+  vterm_state_set_ambiguous_width(term->state, count > 10 && zx_truth(args[10]));
   terminal_colors(term);
   terminal_measure(term);
   return zx_boolean(true);
@@ -341,7 +342,7 @@ static ZxValue call(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t count)
   (void)fn;
   Pool *pool = get_pool(args, count);
   int id = number(args, count, 1, 0, G_MAXINT);
-  int op = number(args, count, 2, 0, 11);
+  int op = number(args, count, 2, 0, 12);
   guint index;
   Terminal *term = get_session(pool, id, &index);
   if (!term) {
@@ -389,6 +390,12 @@ static ZxValue call(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t count)
   }
   case 11:
     return zx_number(term->offset);
+  case 12: {
+    int x = number(args, count, 0, -32768, 32768);
+    int y = number(args, count, 1, -32768, 32768);
+    const char *link = terminal_link_at(term, x, y);
+    return link ? zx_utf8(r, link) : zx_null();
+  }
   }
   return zx_void();
 }

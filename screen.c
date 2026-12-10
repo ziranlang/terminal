@@ -232,6 +232,29 @@ static int osc_selection_query(VTermSelectionMask mask, void *user) {
   return 1;
 }
 
+static uint32_t register_hyperlink(const char *uri, size_t length, void *user) {
+  Terminal *term = user;
+  if (!g_utf8_validate(uri, length, NULL)) {
+    return 0;
+  }
+  for (guint i = 0; i < term->hyperlinks->len; i++) {
+    const char *existing = g_ptr_array_index(term->hyperlinks, i);
+    if (strlen(existing) == length && !memcmp(existing, uri, length)) {
+      return i + 1;
+    }
+  }
+  if (term->hyperlinks->len >= 128) {
+    return 0;
+  }
+  char *link = g_strndup(uri, length);
+  if (!g_uri_peek_scheme(link)) {
+    g_free(link);
+    return 0;
+  }
+  g_ptr_array_add(term->hyperlinks, link);
+  return term->hyperlinks->len;
+}
+
 static const VTermScreenCallbacks screen_callbacks = {
     .damage = damage,
     .moverect = move_rect,
@@ -253,6 +276,7 @@ bool terminal_open(Terminal *term, const char *shell, const char *cwd,
   term->columns = 80;
   term->output = g_byte_array_new();
   term->clipboard_input = g_string_new(NULL);
+  term->hyperlinks = g_ptr_array_new_with_free_func(g_free);
   term->vt = vterm_new(term->rows, term->columns);
   if (!term->vt) {
     return false;
@@ -265,6 +289,7 @@ bool terminal_open(Terminal *term, const char *shell, const char *cwd,
   vterm_screen_set_callbacks(term->screen, &screen_callbacks, term);
   vterm_state_set_selection_callbacks(term->state, &selection_callbacks, term, NULL,
                                       4096);
+  vterm_state_set_hyperlink_callback(term->state, register_hyperlink, term);
   vterm_screen_enable_altscreen(term->screen, 1);
   vterm_screen_enable_reflow(term->screen, true);
   vterm_screen_set_damage_merge(term->screen, VTERM_DAMAGE_CELL);
@@ -297,6 +322,7 @@ void terminal_close(Terminal *term) {
   g_free(term->pixels);
   g_free(term->clipboard_write);
   g_string_free(term->clipboard_input, TRUE);
+  g_ptr_array_unref(term->hyperlinks);
   g_byte_array_unref(term->output);
   g_free(term);
 }
@@ -350,6 +376,23 @@ bool terminal_is_selected(Terminal *term, TerminalPoint p) {
 
 static int row_width(Terminal *term, int row);
 static bool continued(Terminal *term, int row);
+
+const char *terminal_link_at(Terminal *term, int x, int y) {
+  if (x < 6 || y < 4 || !term->cell_width || !term->cell_height) {
+    return NULL;
+  }
+  int row = (y - 4) / term->cell_height;
+  int column = (x - 6) / term->cell_width;
+  if (row >= term->rows || column >= term->columns) {
+    return NULL;
+  }
+  VTermScreenCell cell;
+  terminal_cell(term, (TerminalPoint){row - term->offset, column}, &cell);
+  if (!cell.hyperlink || cell.hyperlink > term->hyperlinks->len) {
+    return NULL;
+  }
+  return g_ptr_array_index(term->hyperlinks, cell.hyperlink - 1);
+}
 
 static int word_class(Terminal *term, int row, int column) {
   VTermScreenCell cell;

@@ -107,6 +107,9 @@ static void draw_cell(cairo_t *cr, PangoLayout *layout, PangoFontDescription *fo
   int y = 4 + (point.row + term->offset) * term->cell_height;
   int width = term->cell_width * MAX(1, cell.width), height = term->cell_height;
   uint32_t fg = color(term, cell.fg), bg = color(term, cell.bg);
+  if (cell.hyperlink) {
+    fg = 0x5a8fd8;
+  }
   if (cell.attrs.reverse) {
     uint32_t swap = fg;
     fg = bg;
@@ -132,7 +135,7 @@ static void draw_cell(cairo_t *cr, PangoLayout *layout, PangoFontDescription *fo
   if (cell.chars[0] && cell.chars[0] != ' ' && !cell.attrs.conceal) {
     glyph(cr, layout, font, term, &cell, fg, x, y, width);
   }
-  if (cell.attrs.underline && !cell.attrs.conceal) {
+  if ((cell.attrs.underline || cell.hyperlink) && !cell.attrs.conceal) {
     rect(cr, fg, x, y + height - 2, width, 1);
     if (cell.attrs.underline == VTERM_UNDERLINE_DOUBLE) {
       rect(cr, fg, x, y + height - 4, width, 1);
