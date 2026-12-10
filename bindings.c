@@ -9,6 +9,8 @@ typedef struct {
   ZxRuntime *runtime;
   GPtrArray *sessions;
   int base, next_image, next_session;
+  cairo_surface_t *backdrop;
+  int opacity;
 } Pool;
 
 static void release_terminal(void *term) {
@@ -19,10 +21,19 @@ static void dispose(void *data) {
   Pool *pool = data;
   zx_image_provider_close(pool->runtime, pool);
   g_ptr_array_unref(pool->sessions);
+  if (pool->backdrop) {
+    cairo_surface_destroy(pool->backdrop);
+  }
   g_free(pool);
 }
 
 static const ZxClass pool_class = {"TerminalSessions", dispose, NULL};
+
+static void dispose_backdrop(void *image) {
+  cairo_surface_destroy(image);
+}
+
+static const ZxClass backdrop_class = {"TerminalBackdrop", dispose_backdrop, NULL};
 
 static ZxValue read_text(ZxRuntime *r, const char *base, const char *name) {
   char *path = g_build_filename(base, "terminal", name, NULL);
@@ -129,8 +140,50 @@ static ZxValue create(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t coun
   Pool *pool = g_new0(Pool, 1);
   pool->runtime = r;
   pool->sessions = g_ptr_array_new_with_free_func(release_terminal);
+  pool->opacity = 100;
   pool->base = zx_image_provider(r, image_load, NULL, pool);
   return zx_userdata(r, &pool_class, pool, zx_object(r, NULL, NULL, 0));
+}
+
+static ZxValue load_backdrop(ZxRuntime *r, ZxValue fn, const ZxValue *args,
+                             size_t count) {
+  (void)fn;
+  size_t length;
+  char *path = zx_check_string(r, args, count, 0, &length, "terminal.loadBackdrop");
+  cairo_surface_t *image = NULL;
+  if (length && !memchr(path, '\0', length)) {
+    image = terminal_load_backdrop(path);
+  }
+  free(path);
+  return image ? zx_userdata(r, &backdrop_class, image, zx_object(r, NULL, NULL, 0))
+               : zx_null();
+}
+
+static ZxValue set_backdrop(ZxRuntime *r, ZxValue fn, const ZxValue *args,
+                            size_t count) {
+  (void)r;
+  (void)fn;
+  Pool *pool = get_pool(args, count);
+  int opacity = number(args, count, 2, 0, 100);
+  cairo_surface_t *image =
+      args[1].type == ZX_NULL
+          ? NULL
+          : zx_check_userdata(args, count, 1, &backdrop_class, "terminal backdrop");
+  if (image != pool->backdrop || opacity != pool->opacity) {
+    if (image) {
+      cairo_surface_reference(image);
+    }
+    if (pool->backdrop) {
+      cairo_surface_destroy(pool->backdrop);
+    }
+    pool->backdrop = image;
+    pool->opacity = opacity;
+    for (guint index = 0; index < pool->sessions->len; index++) {
+      Terminal *term = g_ptr_array_index(pool->sessions, index);
+      term->dirty = true;
+    }
+  }
+  return zx_void();
 }
 
 static ZxValue open_session(ZxRuntime *r, ZxValue fn, const ZxValue *args,
@@ -214,7 +267,7 @@ static ZxValue frame(Pool *pool, Terminal *term, const ZxValue *args, size_t cou
   int rows = CLAMP((height - 8) / term->cell_height, 1, TERMINAL_MAX_ROWS);
   int columns = CLAMP((width - 12) / term->cell_width, 1, 1024);
   terminal_resize(term, rows, columns);
-  if (term->dirty && terminal_draw(term)) {
+  if (term->dirty && terminal_draw(term, pool->backdrop, pool->opacity)) {
     if (pool->next_image >= ZX_IMAGE_SPAN - 1) {
       pool->next_image = 0;
     }
@@ -393,8 +446,8 @@ static ZxValue call(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t count)
   case 12: {
     int x = number(args, count, 0, -32768, 32768);
     int y = number(args, count, 1, -32768, 32768);
-    const char *link = terminal_link_at(term, x, y);
-    return link ? zx_utf8(r, link) : zx_null();
+    char *link = terminal_link_at(term, x, y);
+    return link ? text_value(r, link) : zx_null();
   }
   }
   return zx_void();
@@ -403,6 +456,8 @@ static ZxValue call(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t count)
 void zx_terminal_register(ZxRuntime *r, void *platform) {
   (void)platform;
   zx_register_native(r, "terminal.create", create);
+  zx_register_native(r, "terminal.loadBackdrop", load_backdrop);
+  zx_register_native(r, "terminal.setBackdrop", set_backdrop);
   zx_register_native(r, "terminal.configRead", config_read);
   zx_register_native(r, "terminal.configWrite", config_write);
   zx_register_native(r, "terminal.sessionRead", session_read);

@@ -377,23 +377,6 @@ bool terminal_is_selected(Terminal *term, TerminalPoint p) {
 static int row_width(Terminal *term, int row);
 static bool continued(Terminal *term, int row);
 
-const char *terminal_link_at(Terminal *term, int x, int y) {
-  if (x < 6 || y < 4 || !term->cell_width || !term->cell_height) {
-    return NULL;
-  }
-  int row = (y - 4) / term->cell_height;
-  int column = (x - 6) / term->cell_width;
-  if (row >= term->rows || column >= term->columns) {
-    return NULL;
-  }
-  VTermScreenCell cell;
-  terminal_cell(term, (TerminalPoint){row - term->offset, column}, &cell);
-  if (!cell.hyperlink || cell.hyperlink > term->hyperlinks->len) {
-    return NULL;
-  }
-  return g_ptr_array_index(term->hyperlinks, cell.hyperlink - 1);
-}
-
 static int word_class(Terminal *term, int row, int column) {
   VTermScreenCell cell;
   terminal_cell(term, (TerminalPoint){row, column}, &cell);
@@ -483,6 +466,162 @@ static void append_cell(GString *text, const VTermScreenCell *cell) {
   for (size_t i = 0; i < G_N_ELEMENTS(cell->chars) && cell->chars[i]; i++) {
     g_string_append_unichar(text, cell->chars[i]);
   }
+}
+
+static bool previous_link_cell(Terminal *term, TerminalPoint *point) {
+  if (point->column > 0) {
+    point->column--;
+    return true;
+  }
+  if (point->row <= (term->alternate ? 0 : -term->history_count) ||
+      !continued(term, point->row)) {
+    return false;
+  }
+  point->column = row_width(term, --point->row) - 1;
+  return true;
+}
+
+static bool next_link_cell(Terminal *term, TerminalPoint *point) {
+  if (point->column + 1 < row_width(term, point->row)) {
+    point->column++;
+    return true;
+  }
+  if (point->row + 1 == term->rows || !continued(term, point->row + 1)) {
+    return false;
+  }
+  point->row++;
+  point->column = 0;
+  return true;
+}
+
+static bool link_token_cell(Terminal *term, TerminalPoint point,
+                            VTermScreenCell *cell) {
+  terminal_cell(term, point, cell);
+  gunichar ch = cell->chars[0];
+  return ch > ' ' && (ch == UINT32_MAX || !g_unichar_isspace(ch));
+}
+
+static bool email_byte(char ch) {
+  return g_ascii_isalnum(ch) || (ch && strchr("._%+-", ch));
+}
+
+static char *email_target(const char *token, size_t pointer) {
+  if (!email_byte(token[pointer]) && token[pointer] != '@') {
+    return NULL;
+  }
+  const char *begin = token + pointer, *end = begin + 1;
+  while (begin > token && email_byte(begin[-1])) {
+    begin--;
+  }
+  while (email_byte(*end)) {
+    end++;
+  }
+  const char *at = NULL;
+  if (begin > token && begin[-1] == '@') {
+    at = --begin;
+    while (begin > token && email_byte(begin[-1])) {
+      begin--;
+    }
+  } else if (*end == '@') {
+    at = end++;
+    while (email_byte(*end)) {
+      end++;
+    }
+  } else if (token[pointer] == '@') {
+    at = token + pointer;
+  }
+  if (!at || at <= begin || at + 1 >= end || end[-1] == '.' ||
+      !memchr(at + 1, '.', end - at - 1)) {
+    return NULL;
+  }
+  return g_strdup_printf("mailto:%.*s", (int)(end - begin), begin);
+}
+
+static char *text_link_target(const char *token, size_t pointer) {
+  const char *start = NULL;
+  size_t scheme_length = 0;
+  for (size_t index = 0; index <= pointer; index++) {
+    const char *candidate = token + index;
+    if (g_str_has_prefix(candidate, "https://")) {
+      scheme_length = 8;
+    } else if (g_str_has_prefix(candidate, "http://")) {
+      scheme_length = 7;
+    }
+    if (scheme_length) {
+      start = candidate;
+      break;
+    }
+  }
+  if (!start) {
+    return email_target(token, pointer);
+  }
+  const char *end = start + scheme_length;
+  int parentheses = 0;
+  while (*end && !strchr("<>\"'`\\", *end) && !g_str_has_prefix(end, "**") &&
+         !g_str_has_prefix(end, "__")) {
+    if (*end == '(') {
+      parentheses++;
+    } else if (*end == ')' && parentheses-- == 0) {
+      break;
+    }
+    end++;
+  }
+  while (end > start + scheme_length && strchr(".,;", end[-1])) {
+    end--;
+  }
+  return end > start + scheme_length && token + pointer < end
+             ? g_strndup(start, end - start)
+             : NULL;
+}
+
+char *terminal_link_at(Terminal *term, int x, int y) {
+  enum { MAX_LINK_BYTES = 8192 };
+
+  if (x < 6 || y < 4 || !term->cell_width || !term->cell_height) {
+    return NULL;
+  }
+  int row = (y - 4) / term->cell_height;
+  int column = (x - 6) / term->cell_width;
+  if (row >= term->rows || column >= term->columns) {
+    return NULL;
+  }
+  TerminalPoint point = {row - term->offset, column};
+  VTermScreenCell cell;
+  terminal_cell(term, point, &cell);
+  if (cell.hyperlink && cell.hyperlink <= term->hyperlinks->len) {
+    return g_strdup(g_ptr_array_index(term->hyperlinks, cell.hyperlink - 1));
+  }
+  while (cell.chars[0] == UINT32_MAX && point.column > 0) {
+    terminal_cell(term, (TerminalPoint){point.row, --point.column}, &cell);
+  }
+  if (!link_token_cell(term, point, &cell)) {
+    return NULL;
+  }
+  TerminalPoint start = point, previous = point;
+  size_t cells = 0;
+  while (previous_link_cell(term, &previous) &&
+         link_token_cell(term, previous, &cell)) {
+    if (++cells == MAX_LINK_BYTES) {
+      return NULL;
+    }
+    start = previous;
+  }
+  GString *token = g_string_sized_new(128);
+  size_t pointer = 0;
+  terminal_cell(term, start, &cell);
+  do {
+    if (start.row == point.row && start.column == point.column) {
+      pointer = token->len;
+    }
+    append_cell(token, &cell);
+    if (token->len >= MAX_LINK_BYTES) {
+      g_string_free(token, TRUE);
+      return NULL;
+    }
+  } while (next_link_cell(term, &start) && link_token_cell(term, start, &cell));
+  char *target = text_link_target(token->str, pointer);
+  g_string_free(token, TRUE);
+  return target;
 }
 
 char *terminal_selection(Terminal *term) {

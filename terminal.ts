@@ -1,6 +1,7 @@
 import type { ImageHandle } from "ziran";
 
 export type SessionPool = { readonly __terminalPool: true };
+export type Backdrop = { readonly __terminalBackdrop: true };
 
 export interface SessionState {
   title: string;
@@ -23,6 +24,14 @@ export interface Profile {
 }
 
 export const create = native("terminal.create") as () => SessionPool;
+export const loadBackdrop = native("terminal.loadBackdrop") as (
+  path: string
+) => Backdrop | null;
+export const setBackdrop = native("terminal.setBackdrop") as (
+  pool: SessionPool,
+  image: Backdrop | null,
+  opacity: number
+) => void;
 export const readConfig = native("terminal.configRead") as () => string | null;
 export const writeConfig = native("terminal.configWrite") as (
   contents: string

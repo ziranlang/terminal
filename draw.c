@@ -1,6 +1,7 @@
 #include "terminal.h"
 
 #include <fontconfig/fontconfig.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <pango/pangocairo.h>
 
 static void rgb(cairo_t *cr, uint32_t color) {
@@ -72,6 +73,71 @@ static void rect(cairo_t *cr, uint32_t fill, int x, int y, int w, int h) {
   cairo_fill(cr);
 }
 
+cairo_surface_t *terminal_load_backdrop(const char *path) {
+  int width, height;
+  if (!g_file_test(path, G_FILE_TEST_IS_REGULAR) ||
+      !gdk_pixbuf_get_file_info(path, &width, &height) || width < 1 || height < 1) {
+    return NULL;
+  }
+  GdkPixbuf *image = gdk_pixbuf_new_from_file_at_scale(path, MIN(width, 4096),
+                                                       MIN(height, 4096), TRUE, NULL);
+  if (!image) {
+    return NULL;
+  }
+  width = gdk_pixbuf_get_width(image);
+  height = gdk_pixbuf_get_height(image);
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+  if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(surface);
+    g_object_unref(image);
+    return NULL;
+  }
+  const unsigned char *pixels = gdk_pixbuf_read_pixels(image);
+  int pixel_stride = gdk_pixbuf_get_rowstride(image);
+  int channels = gdk_pixbuf_get_n_channels(image);
+  int surface_stride = cairo_image_surface_get_stride(surface);
+  unsigned char *data = cairo_image_surface_get_data(surface);
+  for (int row = 0; row < height; row++) {
+    const unsigned char *source = pixels + (size_t)row * pixel_stride;
+    uint32_t *target = (uint32_t *)(data + (size_t)row * surface_stride);
+    for (int column = 0; column < width; column++, source += channels) {
+      uint32_t alpha = channels == 4 ? source[3] : 255;
+      uint32_t red = (source[0] * alpha + 127) / 255;
+      uint32_t green = (source[1] * alpha + 127) / 255;
+      uint32_t blue = (source[2] * alpha + 127) / 255;
+      target[column] = alpha << 24 | red << 16 | green << 8 | blue;
+    }
+  }
+  cairo_surface_mark_dirty(surface);
+  g_object_unref(image);
+  return surface;
+}
+
+static void paint_backdrop(cairo_t *cr, Terminal *term, cairo_surface_t *backdrop,
+                           int opacity) {
+  if (opacity == 100) {
+    rect(cr, term->background, 0, 0, term->width, term->height);
+    return;
+  }
+  rect(cr, 0x101010, 0, 0, term->width, term->height);
+  if (backdrop) {
+    int width = cairo_image_surface_get_width(backdrop);
+    int height = cairo_image_surface_get_height(backdrop);
+    double scale = MAX((double)term->width / width, (double)term->height / height);
+    cairo_save(cr);
+    cairo_translate(cr, (term->width - width * scale) / 2,
+                    (term->height - height * scale) / 2);
+    cairo_scale(cr, scale, scale);
+    cairo_set_source_surface(cr, backdrop, 0, 0);
+    cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+    cairo_paint(cr);
+    cairo_restore(cr);
+  }
+  rgb(cr, term->background);
+  cairo_paint_with_alpha(cr, opacity / 100.0);
+}
+
 static void glyph(cairo_t *cr, PangoLayout *layout, PangoFontDescription *font,
                   Terminal *term, const VTermScreenCell *cell, uint32_t fg, int x,
                   int y, int width) {
@@ -107,10 +173,12 @@ static void draw_cell(cairo_t *cr, PangoLayout *layout, PangoFontDescription *fo
   int y = 4 + (point.row + term->offset) * term->cell_height;
   int width = term->cell_width * MAX(1, cell.width), height = term->cell_height;
   uint32_t fg = color(term, cell.fg), bg = color(term, cell.bg);
+  bool opaque = !VTERM_COLOR_IS_DEFAULT_BG(&cell.bg);
   if (cell.hyperlink) {
     fg = 0x5a8fd8;
   }
   if (cell.attrs.reverse) {
+    opaque = true;
     uint32_t swap = fg;
     fg = bg;
     bg = swap;
@@ -118,6 +186,7 @@ static void draw_cell(cairo_t *cr, PangoLayout *layout, PangoFontDescription *fo
   if (terminal_is_selected(term, point) ||
       (cell.width == 2 &&
        terminal_is_selected(term, (TerminalPoint){point.row, point.column + 1}))) {
+    opaque = true;
     fg = term->selection_foreground;
     bg = term->selection_background;
   }
@@ -126,10 +195,11 @@ static void draw_cell(cairo_t *cr, PangoLayout *layout, PangoFontDescription *fo
                 term->cursor.row == point.row && term->cursor.col == point.column;
   int shape = term->cursor_shape ? term->cursor_shape : term->default_shape;
   if (cursor && shape == VTERM_PROP_CURSORSHAPE_BLOCK) {
+    opaque = true;
     fg = bg;
     bg = term->cursor_color;
   }
-  if (bg != term->background) {
+  if (opaque) {
     rect(cr, bg, x, y, width, height);
   }
   if (cell.chars[0] && cell.chars[0] != ' ' && !cell.attrs.conceal) {
@@ -151,7 +221,7 @@ static void draw_cell(cairo_t *cr, PangoLayout *layout, PangoFontDescription *fo
   }
 }
 
-bool terminal_draw(Terminal *term) {
+bool terminal_draw(Terminal *term, cairo_surface_t *backdrop, int opacity) {
   int width = term->width, height = term->height;
   if (width < 1 || height < 1) {
     return false;
@@ -168,7 +238,7 @@ bool terminal_draw(Terminal *term) {
   pango_font_description_set_family(font, term->font);
   pango_font_description_set_absolute_size(font, term->font_size * PANGO_SCALE);
   pango_layout_set_single_paragraph_mode(layout, TRUE);
-  rect(cr, term->background, 0, 0, width, height);
+  paint_backdrop(cr, term, backdrop, opacity);
   for (int row = 0; row < term->rows; row++) {
     for (int col = 0; col < term->columns; col++) {
       draw_cell(cr, layout, font, term, (TerminalPoint){row - term->offset, col});

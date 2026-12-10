@@ -9,6 +9,6 @@
       "vendor/libvterm/src/state.c", "vendor/libvterm/src/unicode.c",
       "vendor/libvterm/src/vterm.c"
     ],
-    "packages": ["pangocairo", "fontconfig"]
+    "packages": ["pangocairo", "fontconfig", "gdk-pixbuf-2.0"]
   }
 }

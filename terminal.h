@@ -1,5 +1,6 @@
 #ifndef ZIRAN_TERMINAL_H
 #define ZIRAN_TERMINAL_H
+#include <cairo.h>
 #include <glib.h>
 #include <sys/types.h>
 #include "vterm.h"
@@ -62,13 +63,14 @@ char *terminal_cwd(Terminal *);
 void terminal_history_limit(Terminal *, int);
 void terminal_scroll(Terminal *, int rows);
 void terminal_cell(Terminal *, TerminalPoint, VTermScreenCell *);
-const char *terminal_link_at(Terminal *, int x, int y);
+char *terminal_link_at(Terminal *, int x, int y);
 bool terminal_is_selected(Terminal *, TerminalPoint);
 void terminal_select(Terminal *, int x, int y, int mode);
 char *terminal_selection(Terminal *);
 bool terminal_find(Terminal *, const char *query, int direction);
 void terminal_colors(Terminal *);
-bool terminal_draw(Terminal *);
+cairo_surface_t *terminal_load_backdrop(const char *path);
+bool terminal_draw(Terminal *, cairo_surface_t *backdrop, int opacity);
 void terminal_measure(Terminal *);
 char *terminal_font(const char *name);
 
