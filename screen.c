@@ -6,7 +6,7 @@
 __attribute__((weak)) const char *platform_clipboard_read_sync(void);
 
 static TerminalLine *history_line(Terminal *term, int index) {
-  return &term->history[(term->history_start + index) % term->history_limit];
+  return &term->history[((size_t)term->history_start + index) % term->history_capacity];
 }
 
 static int clear_history(void *user) {
@@ -20,24 +20,35 @@ static int clear_history(void *user) {
   return 1;
 }
 
-void terminal_history_limit(Terminal *term, int limit) {
-  if (limit == term->history_limit) {
-    return;
-  }
-  int preserve = MIN(limit, term->history_count);
-  TerminalLine *replacement = g_new0(TerminalLine, limit);
-  for (int i = 0; i < term->history_count - preserve; i++) {
+static void resize_history(Terminal *term, int capacity) {
+  int dropped = MAX(0, term->history_count - capacity);
+  TerminalLine *replacement = g_new(TerminalLine, capacity);
+  for (int i = 0; i < dropped; i++) {
     g_free(history_line(term, i)->cells);
   }
-  for (int i = 0; i < preserve; i++) {
-    replacement[i] = *history_line(term, term->history_count - preserve + i);
+  for (int i = dropped; i < term->history_count; i++) {
+    replacement[i - dropped] = *history_line(term, i);
   }
   g_free(term->history);
   term->history = replacement;
-  term->history_limit = limit;
-  term->history_count = preserve;
+  term->history_capacity = capacity;
+  term->history_count -= dropped;
   term->history_start = 0;
-  term->offset = MIN(term->offset, preserve);
+  term->offset = MIN(term->offset, term->history_count);
+}
+
+void terminal_history_limit(Terminal *term, int limit) {
+  // A negative profile limit keeps all rows that fit the screen's index type.
+  if (limit < 0) {
+    limit = G_MAXINT - TERMINAL_MAX_ROWS;
+  }
+  if (limit == term->history_limit) {
+    return;
+  }
+  term->history_limit = limit;
+  if (term->history_capacity > limit) {
+    resize_history(term, limit);
+  }
   term->dirty = true;
 }
 
@@ -55,8 +66,12 @@ static int push_line(int columns, const VTermScreenCell *cells, void *user) {
   }
   if (term->history_count == term->history_limit) {
     g_free(history_line(term, 0)->cells);
-    term->history_start = (term->history_start + 1) % term->history_limit;
+    term->history_start = (term->history_start + 1) % term->history_capacity;
     term->history_count--;
+  }
+  if (term->history_count == term->history_capacity) {
+    gint64 larger = MAX(64, (gint64)term->history_capacity * 2);
+    resize_history(term, MIN(term->history_limit, larger));
   }
   bool wrapped =
       term->pushed_rows < term->rows && term->line_continuation[term->pushed_rows];
@@ -287,7 +302,8 @@ void terminal_close(Terminal *term) {
 }
 
 void terminal_scroll(Terminal *term, int rows) {
-  int next = CLAMP(term->offset + rows, 0, term->alternate ? 0 : term->history_count);
+  int next =
+      CLAMP((gint64)term->offset + rows, 0, term->alternate ? 0 : term->history_count);
   if (next != term->offset) {
     term->offset = next;
     term->dirty = true;

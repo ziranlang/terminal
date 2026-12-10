@@ -174,8 +174,8 @@ bool terminal_draw(Terminal *term) {
   if (term->history_count && term->offset) {
     int total = term->history_count + term->rows;
     int thumb = MAX(7, height * term->rows / total);
-    int start =
-        (height - thumb) * (term->history_count - term->offset) / term->history_count;
+    int start = (gint64)(height - thumb) * (term->history_count - term->offset) /
+                term->history_count;
     rect(cr, term->selection_background, width - 3, start, 3, thumb);
   }
   cairo_surface_flush(surface);

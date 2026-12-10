@@ -118,7 +118,7 @@ static ZxValue open_session(ZxRuntime *r, ZxValue fn, const ZxValue *args,
   char *shell = zx_check_string(r, args, count, 1, NULL, "terminal.open");
   char *cwd = zx_check_string(r, args, count, 2, NULL, "terminal.open");
   char *command = zx_check_string(r, args, count, 3, NULL, "terminal.open");
-  int history = number(args, count, 4, 0, 100000);
+  int history = number(args, count, 4, -1, 100000);
   Terminal *term = g_new0(Terminal, 1);
   bool started = terminal_open(term, shell, cwd, command, history);
   free(shell);
@@ -156,7 +156,7 @@ static ZxValue profile(ZxRuntime *r, Terminal *term, const ZxValue *args,
   g_free(term->font);
   term->font = font;
   term->font_size = number(args, count, 1, 8, 72);
-  terminal_history_limit(term, number(args, count, 2, 0, 100000));
+  terminal_history_limit(term, number(args, count, 2, -1, 100000));
   term->foreground = number(args, count, 3, 0, 0xffffff);
   term->background = number(args, count, 4, 0, 0xffffff);
   term->cursor_color = number(args, count, 5, 0, 0xffffff);

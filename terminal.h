@@ -23,7 +23,8 @@ typedef struct {
   VTerm *vt;
   VTermScreen *screen;
   VTermState *state;
-  int rows, columns, history_limit, history_count, history_start, offset;
+  int rows, columns, history_limit, history_capacity, history_count, history_start,
+      offset;
   TerminalLine *history;
   int pushed_rows;
   bool line_continuation[TERMINAL_MAX_ROWS];
