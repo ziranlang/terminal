@@ -26,6 +26,10 @@ export const readConfig = native("terminal.configRead") as () => string | null;
 export const writeConfig = native("terminal.configWrite") as (
   contents: string
 ) => boolean;
+export const readSession = native("terminal.sessionRead") as () => string | null;
+export const writeSession = native("terminal.sessionWrite") as (
+  contents: string
+) => boolean;
 export const open = native("terminal.open") as (
   pool: SessionPool,
   shell: string,
@@ -129,4 +133,8 @@ export function find(
   direction: number
 ): boolean {
   return session(pool, id, 10, [query, direction]) === true;
+}
+
+export function scrollOffset(pool: SessionPool, id: number): number {
+  return session(pool, id, 11, []) as number;
 }

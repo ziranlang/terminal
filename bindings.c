@@ -24,12 +24,8 @@ static void dispose(void *data) {
 
 static const ZxClass pool_class = {"TerminalSessions", dispose, NULL};
 
-static ZxValue config_read(ZxRuntime *r, ZxValue fn, const ZxValue *args,
-                           size_t count) {
-  (void)fn;
-  (void)args;
-  (void)count;
-  char *path = g_build_filename(g_get_user_config_dir(), "terminal", "config", NULL);
+static ZxValue read_text(ZxRuntime *r, const char *base, const char *name) {
+  char *path = g_build_filename(base, "terminal", name, NULL);
   char *contents = NULL;
   gsize length = 0;
   ZxValue result = zx_null();
@@ -45,13 +41,12 @@ static ZxValue config_read(ZxRuntime *r, ZxValue fn, const ZxValue *args,
   return result;
 }
 
-static ZxValue config_write(ZxRuntime *r, ZxValue fn, const ZxValue *args,
-                            size_t count) {
-  (void)fn;
+static ZxValue write_text(ZxRuntime *r, const ZxValue *args, size_t count,
+                          const char *base, const char *name, const char *operation) {
   size_t length;
-  char *contents = zx_check_string(r, args, count, 0, &length, "terminal.configWrite");
-  char *directory = g_build_filename(g_get_user_config_dir(), "terminal", NULL);
-  char *path = g_build_filename(directory, "config", NULL);
+  char *contents = zx_check_string(r, args, count, 0, &length, operation);
+  char *directory = g_build_filename(base, "terminal", NULL);
+  char *path = g_build_filename(directory, name, NULL);
   bool written = length <= 1024 * 1024 && g_mkdir_with_parents(directory, 0700) == 0 &&
                  g_file_set_contents_full(path, contents, length,
                                           G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
@@ -59,6 +54,36 @@ static ZxValue config_write(ZxRuntime *r, ZxValue fn, const ZxValue *args,
   g_free(directory);
   free(contents);
   return zx_boolean(written);
+}
+
+static ZxValue config_read(ZxRuntime *r, ZxValue fn, const ZxValue *args,
+                           size_t count) {
+  (void)fn;
+  (void)args;
+  (void)count;
+  return read_text(r, g_get_user_config_dir(), "config");
+}
+
+static ZxValue config_write(ZxRuntime *r, ZxValue fn, const ZxValue *args,
+                            size_t count) {
+  (void)fn;
+  return write_text(r, args, count, g_get_user_config_dir(), "config",
+                    "terminal.configWrite");
+}
+
+static ZxValue session_read(ZxRuntime *r, ZxValue fn, const ZxValue *args,
+                            size_t count) {
+  (void)fn;
+  (void)args;
+  (void)count;
+  return read_text(r, g_get_user_state_dir(), "session");
+}
+
+static ZxValue session_write(ZxRuntime *r, ZxValue fn, const ZxValue *args,
+                             size_t count) {
+  (void)fn;
+  return write_text(r, args, count, g_get_user_state_dir(), "session",
+                    "terminal.sessionWrite");
 }
 
 static int image_load(void *data, int id, const unsigned char **bytes, size_t *length,
@@ -316,7 +341,7 @@ static ZxValue call(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t count)
   (void)fn;
   Pool *pool = get_pool(args, count);
   int id = number(args, count, 1, 0, G_MAXINT);
-  int op = number(args, count, 2, 0, 10);
+  int op = number(args, count, 2, 0, 11);
   guint index;
   Terminal *term = get_session(pool, id, &index);
   if (!term) {
@@ -362,6 +387,8 @@ static ZxValue call(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t count)
     free(query);
     return zx_boolean(found);
   }
+  case 11:
+    return zx_number(term->offset);
   }
   return zx_void();
 }
@@ -371,6 +398,8 @@ void zx_terminal_register(ZxRuntime *r, void *platform) {
   zx_register_native(r, "terminal.create", create);
   zx_register_native(r, "terminal.configRead", config_read);
   zx_register_native(r, "terminal.configWrite", config_write);
+  zx_register_native(r, "terminal.sessionRead", session_read);
+  zx_register_native(r, "terminal.sessionWrite", session_write);
   zx_register_native(r, "terminal.open", open_session);
   zx_register_native(r, "terminal.session", call);
 }
