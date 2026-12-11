@@ -2,12 +2,12 @@
 
 This Linux native Ziran module provides pseudoterminal sessions, VT input
 and screen updates, scrollback, selection, search, links, and RGBA frames.
-`terminal.ts` exports the typed host interface. An app can own multiple
+`terminal.ts` exports the portable C client for the Linux terminal service. An app can own multiple
 sessions in a pool and poll each session while displaying the active one.
 The module closes child processes and frees their screen history when a
 session or pool closes.
 
-The native provider builds the pinned Ziran libvterm fork with the module.
+The Linux service builds the pinned Ziran libvterm fork with the module.
 The fork provides independent ambiguous-width policies and OSC 8 cell
 metadata. The pinned revision and upstream license are in `vendor/libvterm`.
 Link lookup also recognizes printed HTTP URLs and email addresses across

@@ -1,5 +1,6 @@
+#include "commands.h"
 #include "terminal.h"
-#include "zx/runtime.h"
+#include "services.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -67,36 +68,6 @@ static ZxValue write_text(ZxRuntime *r, const ZxValue *args, size_t count,
   return zx_boolean(written);
 }
 
-static ZxValue config_read(ZxRuntime *r, ZxValue fn, const ZxValue *args,
-                           size_t count) {
-  (void)fn;
-  (void)args;
-  (void)count;
-  return read_text(r, g_get_user_config_dir(), "config");
-}
-
-static ZxValue config_write(ZxRuntime *r, ZxValue fn, const ZxValue *args,
-                            size_t count) {
-  (void)fn;
-  return write_text(r, args, count, g_get_user_config_dir(), "config",
-                    "terminal.configWrite");
-}
-
-static ZxValue session_read(ZxRuntime *r, ZxValue fn, const ZxValue *args,
-                            size_t count) {
-  (void)fn;
-  (void)args;
-  (void)count;
-  return read_text(r, g_get_user_state_dir(), "session");
-}
-
-static ZxValue session_write(ZxRuntime *r, ZxValue fn, const ZxValue *args,
-                             size_t count) {
-  (void)fn;
-  return write_text(r, args, count, g_get_user_state_dir(), "session",
-                    "terminal.sessionWrite");
-}
-
 static int image_load(void *data, int id, const unsigned char **bytes, size_t *length,
                       const char **mime, int *edge) {
   Pool *pool = data;
@@ -133,10 +104,7 @@ static Terminal *get_session(Pool *pool, int id, guint *index) {
   return NULL;
 }
 
-static ZxValue create(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t count) {
-  (void)fn;
-  (void)args;
-  (void)count;
+static ZxValue create(ZxRuntime *r) {
   Pool *pool = g_new0(Pool, 1);
   pool->runtime = r;
   pool->sessions = g_ptr_array_new_with_free_func(release_terminal);
@@ -145,9 +113,7 @@ static ZxValue create(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t coun
   return zx_userdata(r, &pool_class, pool, zx_object(r, NULL, NULL, 0));
 }
 
-static ZxValue load_backdrop(ZxRuntime *r, ZxValue fn, const ZxValue *args,
-                             size_t count) {
-  (void)fn;
+static ZxValue load_backdrop(ZxRuntime *r, const ZxValue *args, size_t count) {
   size_t length;
   char *path = zx_check_string(r, args, count, 0, &length, "terminal.loadBackdrop");
   cairo_surface_t *image = NULL;
@@ -159,10 +125,7 @@ static ZxValue load_backdrop(ZxRuntime *r, ZxValue fn, const ZxValue *args,
                : zx_null();
 }
 
-static ZxValue set_backdrop(ZxRuntime *r, ZxValue fn, const ZxValue *args,
-                            size_t count) {
-  (void)r;
-  (void)fn;
+static void set_backdrop(const ZxValue *args, size_t count) {
   Pool *pool = get_pool(args, count);
   int opacity = number(args, count, 2, 0, 100);
   cairo_surface_t *image =
@@ -183,12 +146,9 @@ static ZxValue set_backdrop(ZxRuntime *r, ZxValue fn, const ZxValue *args,
       term->dirty = true;
     }
   }
-  return zx_void();
 }
 
-static ZxValue open_session(ZxRuntime *r, ZxValue fn, const ZxValue *args,
-                            size_t count) {
-  (void)fn;
+static ZxValue open_session(ZxRuntime *r, const ZxValue *args, size_t count) {
   Pool *pool = get_pool(args, count);
   if (pool->sessions->len >= 64 || pool->next_session == G_MAXINT) {
     return zx_number(0);
@@ -391,11 +351,10 @@ static ZxValue text_value(ZxRuntime *r, char *text) {
   return value;
 }
 
-static ZxValue call(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t count) {
-  (void)fn;
+static ZxValue session(ZxRuntime *r, const ZxValue *args, size_t count) {
   Pool *pool = get_pool(args, count);
   int id = number(args, count, 1, 0, G_MAXINT);
-  int op = number(args, count, 2, 0, 12);
+  int op = number(args, count, 2, TERMINAL_CLOSE, TERMINAL_LINK_AT);
   guint index;
   Terminal *term = get_session(pool, id, &index);
   if (!term) {
@@ -407,24 +366,24 @@ static ZxValue call(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t count)
   count = args[3].heap->length;
   args = args[3].heap->items;
   switch (op) {
-  case 0:
+  case TERMINAL_CLOSE:
     g_ptr_array_remove_index_fast(pool->sessions, index);
     break;
-  case 1:
+  case TERMINAL_POLL:
     return state(r, term);
-  case 2:
+  case TERMINAL_DIRECTORY:
     return text_value(r, terminal_cwd(term));
-  case 3:
+  case TERMINAL_PROFILE:
     return profile(r, term, args, count);
-  case 4:
+  case TERMINAL_FRAME:
     return frame(pool, term, args, count);
-  case 5:
+  case TERMINAL_KEY:
     return input(r, term, args, count);
-  case 6:
+  case TERMINAL_PASTE:
     return paste(r, term, args, count);
-  case 7:
+  case TERMINAL_POINTER:
     return pointer(term, args, count);
-  case 8: {
+  case TERMINAL_SCROLL: {
     int rows = number(args, count, 0, -100000, 100000);
     if (count > 1 && zx_truth(args[1])) {
       rows *= MAX(1, term->rows - 1);
@@ -432,18 +391,18 @@ static ZxValue call(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t count)
     terminal_scroll(term, rows);
     break;
   }
-  case 9:
+  case TERMINAL_SELECTION:
     return text_value(r, terminal_selection(term));
-  case 10: {
+  case TERMINAL_FIND: {
     char *query = zx_check_string(r, args, count, 0, NULL, "terminal.find");
     int direction = number(args, count, 1, -1, 1);
     bool found = terminal_find(term, query, direction < 0 ? -1 : 1);
     free(query);
     return zx_boolean(found);
   }
-  case 11:
+  case TERMINAL_SCROLL_OFFSET:
     return zx_number(term->offset);
-  case 12: {
+  case TERMINAL_LINK_AT: {
     int x = number(args, count, 0, -32768, 32768);
     int y = number(args, count, 1, -32768, 32768);
     char *link = terminal_link_at(term, x, y);
@@ -453,15 +412,48 @@ static ZxValue call(ZxRuntime *r, ZxValue fn, const ZxValue *args, size_t count)
   return zx_void();
 }
 
-void zx_terminal_register(ZxRuntime *r, void *platform) {
+static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
+  (void)state;
+  if (request.type != ZX_ARRAY || !request.heap->length) {
+    zx_error("terminal service requires a command array");
+  }
+  const ZxValue *items = request.heap->items;
+  double command = zx_check_number(items, request.heap->length, 0, "terminal service");
+  if (!(command >= TERMINAL_CREATE && command <= TERMINAL_SESSION) ||
+      floor(command) != command) {
+    zx_error("invalid terminal service command");
+  }
+  const ZxValue *args = items + 1;
+  size_t count = request.heap->length - 1;
+  switch ((TerminalCommand)command) {
+  case TERMINAL_CREATE:
+    return create(r);
+  case TERMINAL_LOAD_BACKDROP:
+    return load_backdrop(r, args, count);
+  case TERMINAL_SET_BACKDROP:
+    set_backdrop(args, count);
+    return zx_boolean(true);
+  case TERMINAL_CONFIG_READ:
+    return read_text(r, g_get_user_config_dir(), "config");
+  case TERMINAL_CONFIG_WRITE:
+    return write_text(r, args, count, g_get_user_config_dir(), "config",
+                      "terminal.configWrite");
+  case TERMINAL_SESSION_READ:
+    return read_text(r, g_get_user_state_dir(), "session");
+  case TERMINAL_SESSION_WRITE:
+    return write_text(r, args, count, g_get_user_state_dir(), "session",
+                      "terminal.sessionWrite");
+  case TERMINAL_OPEN:
+    return open_session(r, args, count);
+  case TERMINAL_SESSION: {
+    ZxValue result = session(r, args, count);
+    return result.type == ZX_VOID ? zx_boolean(true) : result;
+  }
+  }
+  zx_error("invalid terminal service command");
+}
+
+void zx_terminal_prepare(ZxRuntime *r, void *platform) {
   (void)platform;
-  zx_register_native(r, "terminal.create", create);
-  zx_register_native(r, "terminal.loadBackdrop", load_backdrop);
-  zx_register_native(r, "terminal.setBackdrop", set_backdrop);
-  zx_register_native(r, "terminal.configRead", config_read);
-  zx_register_native(r, "terminal.configWrite", config_write);
-  zx_register_native(r, "terminal.sessionRead", session_read);
-  zx_register_native(r, "terminal.sessionWrite", session_write);
-  zx_register_native(r, "terminal.open", open_session);
-  zx_register_native(r, "terminal.session", call);
+  zx_register_value_service(r, "terminal", call, NULL, NULL);
 }

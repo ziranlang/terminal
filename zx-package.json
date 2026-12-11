@@ -3,5 +3,5 @@
   "name": "ziran/terminal",
   "description": "Terminal sessions with a VT screen and scrollback.",
   "entries": { "terminal": { "source": "terminal.ts", "kind": "library" } },
-  "hosts": { "native": "native.json", "include": ["terminal.h", "vterm.h", "vendor/libvterm"] }
+  "hosts": { "service": "service.json", "link_service": true, "include": ["commands.h", "terminal.h", "vterm.h", "vendor/libvterm"] }
 }

@@ -1,5 +1,5 @@
 {
-  "register": "zx_terminal_register",
+  "prepare": "zx_terminal_prepare",
   "native": {
     "sources": [
       "pty.c", "screen.c", "draw.c", "bindings.c",
@@ -10,5 +10,6 @@
       "vendor/libvterm/src/vterm.c"
     ],
     "packages": ["pangocairo", "fontconfig", "gdk-pixbuf-2.0"]
-  }
+  },
+  "web": null
 }

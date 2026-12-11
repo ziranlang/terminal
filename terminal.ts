@@ -1,4 +1,28 @@
 import type { ImageHandle } from "ziran";
+import {
+  terminal_create,
+  terminal_request_backdrop,
+  terminal_set_backdrop,
+  terminal_read_config,
+  terminal_write_config,
+  terminal_read_session,
+  terminal_write_session,
+  terminal_open_session,
+  terminal_close_session,
+  terminal_poll,
+  terminal_directory,
+  terminal_profile,
+  terminal_frame,
+  terminal_image,
+  terminal_key,
+  terminal_paste,
+  terminal_pointer,
+  terminal_selection_text,
+  terminal_find_text,
+  terminal_scroll_offset,
+  terminal_link_at_point,
+  terminal_scroll_session
+} from "./client.c";
 
 export type SessionPool = { readonly __terminalPool: true };
 export type Backdrop = { readonly __terminalBackdrop: true };
@@ -23,96 +47,61 @@ export interface Profile {
   ambiguousWidthWide?: boolean;
 }
 
-export const create = native("terminal.create") as () => SessionPool;
-export const loadBackdrop = native("terminal.loadBackdrop") as (
+export const create = terminal_create as () => SessionPool;
+export const loadBackdrop = terminal_request_backdrop as (
   path: string
 ) => Backdrop | null;
-export const setBackdrop = native("terminal.setBackdrop") as (
+export const setBackdrop = terminal_set_backdrop as (
   pool: SessionPool,
   image: Backdrop | null,
   opacity: number
 ) => void;
-export const readConfig = native("terminal.configRead") as () => string | null;
-export const writeConfig = native("terminal.configWrite") as (
-  contents: string
-) => boolean;
-export const readSession = native("terminal.sessionRead") as () => string | null;
-export const writeSession = native("terminal.sessionWrite") as (
-  contents: string
-) => boolean;
-export const open = native("terminal.open") as (
+export const readConfig = terminal_read_config as () => string | null;
+export const writeConfig = terminal_write_config as (contents: string) => boolean;
+export const readSession = terminal_read_session as () => string | null;
+export const writeSession = terminal_write_session as (contents: string) => boolean;
+export const open = terminal_open_session as (
   pool: SessionPool,
   shell: string,
   cwd: string,
   command: string,
   history: number
 ) => number;
-const session = native("terminal.session") as (
+export const close = terminal_close_session as (pool: SessionPool, id: number) => void;
+export const poll = terminal_poll as (
+  pool: SessionPool,
+  id: number
+) => SessionState | null;
+export const directory = terminal_directory as (
+  pool: SessionPool,
+  id: number
+) => string;
+export const profile = terminal_profile as (
   pool: SessionPool,
   id: number,
-  operation: number,
-  values: (string | number | boolean)[]
-) => unknown;
-
-export function close(pool: SessionPool, id: number): void {
-  session(pool, id, 0, []);
-}
-
-export function poll(pool: SessionPool, id: number): SessionState | null {
-  return session(pool, id, 1, []) as SessionState | null;
-}
-
-export function directory(pool: SessionPool, id: number): string {
-  return session(pool, id, 2, []) as string;
-}
-
-export function profile(pool: SessionPool, id: number, settings: Profile): boolean {
-  return (
-    session(pool, id, 3, [
-      settings.font,
-      settings.size,
-      settings.history,
-      settings.foreground,
-      settings.background,
-      settings.cursor,
-      settings.selectionForeground,
-      settings.selectionBackground,
-      settings.cursorShape,
-      settings.allowBold,
-      settings.ambiguousWidthWide === true
-    ]) === true
-  );
-}
-
-export function frame(
+  settings: Profile
+) => boolean;
+export const frame = terminal_frame as (
   pool: SessionPool,
   id: number,
   width: number,
   height: number,
   blink: boolean
-): number {
-  return session(pool, id, 4, [width, height, blink]) as number;
-}
-
-export function image(handle: number): ImageHandle | undefined {
-  return handle > 0 ? { __ziranImage: handle, mime: "image/x-ziran-rgba" } : undefined;
-}
-
-export function key(
+) => number;
+export const image = terminal_image as (handle: number) => ImageHandle | undefined;
+export const key = terminal_key as (
   pool: SessionPool,
   id: number,
   name: string,
   mods: number,
   binding: number
-): boolean {
-  return session(pool, id, 5, [name, mods, binding]) === true;
-}
-
-export function paste(pool: SessionPool, id: number, text: string): void {
-  session(pool, id, 6, [text]);
-}
-
-export function pointer(
+) => boolean;
+export const paste = terminal_paste as (
+  pool: SessionPool,
+  id: number,
+  text: string
+) => void;
+export const pointer = terminal_pointer as (
   pool: SessionPool,
   id: number,
   x: number,
@@ -120,41 +109,33 @@ export function pointer(
   mode: number,
   button: number,
   mods: number
-): boolean {
-  return session(pool, id, 7, [x, y, mode, button, mods]) === true;
-}
+) => boolean;
+export const selection = terminal_selection_text as (
+  pool: SessionPool,
+  id: number
+) => string;
+export const find = terminal_find_text as (
+  pool: SessionPool,
+  id: number,
+  query: string,
+  direction: number
+) => boolean;
+export const scrollOffset = terminal_scroll_offset as (
+  pool: SessionPool,
+  id: number
+) => number;
+export const linkAt = terminal_link_at_point as (
+  pool: SessionPool,
+  id: number,
+  x: number,
+  y: number
+) => string | null;
 
 export function scroll(
   pool: SessionPool,
   id: number,
   amount: number,
-  pages = false
+  pages?: boolean
 ): void {
-  session(pool, id, 8, [amount, pages]);
-}
-
-export function selection(pool: SessionPool, id: number): string {
-  return session(pool, id, 9, []) as string;
-}
-
-export function find(
-  pool: SessionPool,
-  id: number,
-  query: string,
-  direction: number
-): boolean {
-  return session(pool, id, 10, [query, direction]) === true;
-}
-
-export function scrollOffset(pool: SessionPool, id: number): number {
-  return session(pool, id, 11, []) as number;
-}
-
-export function linkAt(
-  pool: SessionPool,
-  id: number,
-  x: number,
-  y: number
-): string | null {
-  return session(pool, id, 12, [x, y]) as string | null;
+  terminal_scroll_session(pool, id, amount, pages);
 }
