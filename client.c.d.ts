@@ -1,5 +1,11 @@
 import type { ImageHandle } from "ziran";
-import type { Backdrop, Profile, SessionPool, SessionState } from "./terminal";
+import type {
+  Backdrop,
+  Profile,
+  SessionPool,
+  SessionState,
+  TerminalCapabilities
+} from "./terminal";
 
 export declare function terminal_create(): SessionPool;
 
@@ -101,6 +107,6 @@ export declare function terminal_link_at_point(
   y: number
 ): string | null;
 
-export declare function terminal_capabilities(): import("./terminal").TerminalCapabilities;
+export declare function terminal_capabilities(): TerminalCapabilities;
 
-export function terminal_dispose(pool: unknown): void;
+export declare function terminal_dispose(pool: SessionPool): void;

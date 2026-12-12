@@ -146,12 +146,13 @@ function Shell() {
       return;
     }
     setSession({pool, id} as TerminalSession);
+    setStatus("Ready");
     return () => dispose(pool);
   }, []);
   return <main style="height:100%;display:flex;flex-direction:column">
     <div>
       <input aria-label="Find terminal text" value={query}
-        onInput={event => setQuery(event.value)} />
+        onInput={setQuery} />
       <button onClick={() => {
         if (session && !find(session.pool, session.id, query, 1)) {
           setStatus("Text not found");
@@ -168,6 +169,8 @@ function Shell() {
 const render = createRoot(Shell);
 export default <window title="Shell" w={800} h={500}>{render()}</window>;
 ```
+
+The runnable [Find example](https://git.waozi.xyz/ziran/ziran/src/branch/master/examples/terminal/main.tsx) uses these public entries.
 
 ## Host protocol and build
 

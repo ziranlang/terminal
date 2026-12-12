@@ -1,3 +1,4 @@
+/// <reference path="./vterm-sources.d.ts" />
 import "./vendor/libvterm/src/vterm.c";
 import "./vendor/libvterm/src/parser.c";
 import "./vendor/libvterm/src/unicode.c";
