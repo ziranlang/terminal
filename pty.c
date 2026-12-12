@@ -43,9 +43,7 @@ bool terminal_spawn(Terminal *term, const char *shell, const char *cwd,
     const char *home = getenv("HOME");
     if (*cwd && chdir(cwd) < 0) {
       dprintf(STDERR_FILENO, "Terminal: %s: %s\r\n", cwd, g_strerror(errno));
-      if (home) {
-        (void)chdir(home);
-      }
+      _exit(126);
     } else if (!*cwd && home) {
       (void)chdir(home);
     }
@@ -85,14 +83,15 @@ char *terminal_cwd(Terminal *term) {
   return g_strdup(term->cwd);
 }
 
-void terminal_pump(Terminal *term) {
+GByteArray *terminal_read(Terminal *term) {
+  GByteArray *incoming = g_byte_array_new();
   flush_output(term);
   // Bound each turn so high-volume output does not starve input or other tabs.
   for (int batch = 0; term->fd >= 0 && batch < 8; batch++) {
     char bytes[8192];
     ssize_t length = read(term->fd, bytes, sizeof bytes);
     if (length > 0) {
-      vterm_input_write(term->vt, bytes, length);
+      g_byte_array_append(incoming, (const guint8 *)bytes, length);
     } else if (length >= 0 || errno != EINTR) {
       if (!length || (errno != EAGAIN && errno != EWOULDBLOCK)) {
         close(term->fd);
@@ -101,7 +100,6 @@ void terminal_pump(Terminal *term) {
       break;
     }
   }
-  vterm_screen_flush_damage(term->screen);
   if (term->child > 0 && term->fd < 0) {
     int status;
     pid_t child = waitpid(term->child, &status, WNOHANG);
@@ -113,14 +111,15 @@ void terminal_pump(Terminal *term) {
       term->child = 0;
     }
   }
+  return incoming;
 }
 
 void terminal_resize(Terminal *term, int rows, int columns) {
   if (rows == term->rows && columns == term->columns) {
     return;
   }
-  term->selected = term->selecting = false;
-  terminal_screen_resize(term, rows, columns);
+  term->rows = rows;
+  term->columns = columns;
   if (term->fd >= 0) {
     struct winsize size = {.ws_row = rows,
                            .ws_col = columns,
@@ -128,7 +127,7 @@ void terminal_resize(Terminal *term, int rows, int columns) {
                            .ws_ypixel = term->height};
     (void)ioctl(term->fd, TIOCSWINSZ, &size);
   }
-  term->dirty = true;
+  term->dirty = term->full_dirty = true;
 }
 
 void terminal_stop(Terminal *term) {

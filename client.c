@@ -1,6 +1,9 @@
 #include "commands.h"
+#include "engine.h"
 #include <stddef.h>
 #include <ziran_value.h>
+
+zx_value terminal_utf8(zx_value text);
 
 static zx_value array(const zx_value *values, size_t count) {
   zx_value result = zxv_array();
@@ -17,9 +20,6 @@ static zx_value request(TerminalCommand command, const zx_value *args, size_t co
     zxv_set(message, zxv_number(i + 1), args[i]);
   }
   zx_value reply = zxv_call1(zxv_value_service("terminal"), message);
-  if (zxv_equal(reply, zxv_undefined())) {
-    zxv_throw(zxv_string("Terminal is unavailable on this host"));
-  }
   return reply;
 }
 
@@ -33,55 +33,205 @@ static zx_value true_result(zx_value result) {
   return zxv_boolean(zxv_equal(result, zxv_boolean(1)));
 }
 
+static zx_value property(zx_value object, const char *name) {
+  return zxv_get(object, zxv_string(name));
+}
+
+static void field(zx_value object, const char *name, zx_value value) {
+  zxv_set(object, zxv_string(name), value);
+}
+
+static int numeric(zx_value object, const char *name) {
+  return (int)zxv_as_number(property(object, name));
+}
+
+static zx_value host_pool(zx_value pool) {
+  return property(pool, "host");
+}
+
+static zx_value record(zx_value pool, zx_value id) {
+  zx_value sessions = property(pool, "sessions");
+  for (size_t i = 0; i < zxv_length(sessions); i++) {
+    zx_value item = zxv_get(sessions, zxv_number(i));
+    if (!zxv_equal(item, zxv_null()) && zxv_equal(property(item, "id"), id)) {
+      return item;
+    }
+  }
+  return zxv_null();
+}
+
+static int engine_id(zx_value entry) {
+  return numeric(entry, "engine");
+}
+
+static zx_value transport(zx_value pool, zx_value id, TerminalTransportOperation op,
+                          const zx_value *values, size_t count) {
+  zx_value args[] = {host_pool(pool), id, zxv_number(TERMINAL_TRANSPORT_VERSION),
+                     zxv_number(op), array(values, count)};
+  return request(TERMINAL_TRANSPORT, args, 5);
+}
+
+static bool flush(zx_value pool, zx_value id, zx_value entry) {
+  zx_value pending = property(entry, "pending");
+  if (!zxv_length(pending)) {
+    pending = terminal_engine_output(engine_id(entry));
+    field(entry, "pending", pending);
+  }
+  if (!zxv_length(pending)) {
+    return true;
+  }
+  zx_value sent = transport(pool, id, TERMINAL_IO_WRITE, &pending, 1);
+  if (!zxv_truth(sent)) {
+    return false;
+  }
+  field(entry, "pending", zxv_array());
+  return true;
+}
+
+zx_value terminal_capabilities(void) {
+  zx_value result = request(TERMINAL_CAPABILITIES, NULL, 0);
+  if (!zxv_equal(result, zxv_undefined())) {
+    return result;
+  }
+  result = zxv_object();
+  field(result, "version", zxv_number(TERMINAL_TRANSPORT_VERSION));
+  field(result, "pty", zxv_boolean(0));
+  field(result, "drawing", zxv_boolean(0));
+  field(result, "clipboard", zxv_boolean(0));
+  field(result, "reason",
+        zxv_string("Local terminal sessions require a PTY and drawing provider, which "
+                   "this host does not supply."));
+  return result;
+}
+
+static zx_value optional_text(TerminalCommand command) {
+  zx_value result = request(command, NULL, 0);
+  return zxv_is_string(result) ? result : zxv_null();
+}
+
 zx_value terminal_create(void) {
-  return request(TERMINAL_CREATE, NULL, 0);
+  zx_value pool = zxv_object();
+  field(pool, "host", request(TERMINAL_CREATE, NULL, 0));
+  field(pool, "sessions", zxv_array());
+  return pool;
 }
 
 zx_value terminal_request_backdrop(zx_value path) {
-  return request(TERMINAL_LOAD_BACKDROP, &path, 1);
+  zx_value result = request(TERMINAL_LOAD_BACKDROP, &path, 1);
+  return zxv_equal(result, zxv_undefined()) ? zxv_null() : result;
 }
 
 void terminal_set_backdrop(zx_value pool, zx_value image, zx_value opacity) {
-  zx_value args[] = {pool, image, opacity};
+  zx_value args[] = {host_pool(pool), image, opacity};
   request(TERMINAL_SET_BACKDROP, args, 3);
 }
 
 zx_value terminal_read_config(void) {
-  return request(TERMINAL_CONFIG_READ, NULL, 0);
+  return optional_text(TERMINAL_CONFIG_READ);
 }
 
 zx_value terminal_write_config(zx_value contents) {
-  return request(TERMINAL_CONFIG_WRITE, &contents, 1);
+  return true_result(request(TERMINAL_CONFIG_WRITE, &contents, 1));
 }
 
 zx_value terminal_read_session(void) {
-  return request(TERMINAL_SESSION_READ, NULL, 0);
+  return optional_text(TERMINAL_SESSION_READ);
 }
 
 zx_value terminal_write_session(zx_value contents) {
-  return request(TERMINAL_SESSION_WRITE, &contents, 1);
+  return true_result(request(TERMINAL_SESSION_WRITE, &contents, 1));
 }
 
 zx_value terminal_open_session(zx_value pool, zx_value shell, zx_value cwd,
                                zx_value command, zx_value history) {
-  zx_value args[] = {pool, shell, cwd, command, history};
-  return request(TERMINAL_OPEN, args, 5);
+  if (zxv_equal(host_pool(pool), zxv_undefined())) {
+    return zxv_number(0);
+  }
+  int engine = terminal_engine_create(24, 80, (int)zxv_as_number(history));
+  if (!engine) {
+    return zxv_number(0);
+  }
+  zx_value args[] = {host_pool(pool), shell, cwd, command, history};
+  zx_value id = request(TERMINAL_OPEN, args, 5);
+  if (!zxv_truth(id)) {
+    terminal_engine_close(engine);
+    return id;
+  }
+  zx_value entry = zxv_object();
+  field(entry, "id", id);
+  field(entry, "engine", zxv_number(engine));
+  field(entry, "pending", zxv_array());
+  field(entry, "cellWidth", zxv_number(0));
+  field(entry, "cellHeight", zxv_number(0));
+  field(entry, "writable", zxv_boolean(1));
+  zx_value sessions = property(pool, "sessions");
+  size_t index = 0;
+  while (index < zxv_length(sessions) &&
+         !zxv_equal(zxv_get(sessions, zxv_number(index)), zxv_null())) {
+    index++;
+  }
+  zxv_set(sessions, zxv_number(index), entry);
+  return id;
 }
 
 void terminal_close_session(zx_value pool, zx_value id) {
-  session(pool, id, TERMINAL_CLOSE, NULL, 0);
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null())) {
+    return;
+  }
+  session(host_pool(pool), id, TERMINAL_CLOSE, NULL, 0);
+  terminal_engine_close(engine_id(entry));
+  zx_value sessions = property(pool, "sessions");
+  for (size_t i = 0; i < zxv_length(sessions); i++) {
+    if (zxv_equal(zxv_get(sessions, zxv_number(i)), entry)) {
+      zxv_set(sessions, zxv_number(i), zxv_null());
+    }
+  }
+}
+
+void terminal_dispose(zx_value pool) {
+  zx_value sessions = property(pool, "sessions");
+  for (size_t i = 0; i < zxv_length(sessions); i++) {
+    zx_value entry = zxv_get(sessions, zxv_number(i));
+    if (!zxv_equal(entry, zxv_null())) {
+      terminal_close_session(pool, property(entry, "id"));
+    }
+  }
+  field(pool, "host", zxv_undefined());
 }
 
 zx_value terminal_poll(zx_value pool, zx_value id) {
-  return session(pool, id, TERMINAL_POLL, NULL, 0);
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null())) {
+    return zxv_null();
+  }
+  flush(pool, id, entry);
+  zx_value read = transport(pool, id, TERMINAL_IO_READ, NULL, 0);
+  if (zxv_equal(read, zxv_null())) {
+    return read;
+  }
+  field(entry, "writable", property(read, "writable"));
+  if (!zxv_truth(terminal_engine_feed(engine_id(entry), property(read, "bytes")))) {
+    zxv_throw(zxv_string("Terminal engine could not consume PTY output"));
+  }
+  flush(pool, id, entry);
+  zx_value info = terminal_engine_info(engine_id(entry));
+  zx_value result = zxv_object();
+  field(result, "title", property(info, "title"));
+  field(result, "status", property(read, "status"));
+  field(result, "clipboard", terminal_engine_take_clipboard(engine_id(entry)));
+  if (zxv_truth(property(info, "clipboardRequested"))) {
+    zx_value text = transport(pool, id, TERMINAL_IO_CLIPBOARD, NULL, 0);
+    if (zxv_is_string(text)) {
+      zxv_truth(terminal_engine_reply_clipboard(engine_id(entry), terminal_utf8(text)));
+    }
+    flush(pool, id, entry);
+  }
+  return result;
 }
 
 zx_value terminal_directory(zx_value pool, zx_value id) {
-  return session(pool, id, TERMINAL_DIRECTORY, NULL, 0);
-}
-
-static zx_value property(zx_value object, const char *name) {
-  return zxv_get(object, zxv_string(name));
+  return session(host_pool(pool), id, TERMINAL_DIRECTORY, NULL, 0);
 }
 
 zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
@@ -98,13 +248,53 @@ zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
       property(settings, "allowBold"),
       true_result(property(settings, "ambiguousWidthWide")),
   };
-  return true_result(session(pool, id, TERMINAL_PROFILE, values, 11));
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null())) {
+    return zxv_boolean(0);
+  }
+  zx_value applied =
+      true_result(session(host_pool(pool), id, TERMINAL_PROFILE, values, 11));
+  if (!zxv_truth(applied)) {
+    return applied;
+  }
+  int engine = engine_id(entry);
+  if (!zxv_truth(terminal_engine_history(engine, (int)zxv_as_number(values[2]))) ||
+      !zxv_truth(terminal_engine_colors(engine, (unsigned)zxv_as_number(values[3]),
+                                        (unsigned)zxv_as_number(values[4]),
+                                        zxv_truth(values[10])))) {
+    return zxv_boolean(0);
+  }
+  zx_value metrics = transport(pool, id, TERMINAL_IO_MEASURE, NULL, 0);
+  field(entry, "cellWidth", zxv_get(metrics, zxv_number(0)));
+  field(entry, "cellHeight", zxv_get(metrics, zxv_number(1)));
+  return zxv_boolean(1);
 }
 
 zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value height,
                         zx_value blink) {
-  zx_value values[] = {width, height, blink};
-  return session(pool, id, TERMINAL_FRAME, values, 3);
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null()) || !numeric(entry, "cellWidth") ||
+      !numeric(entry, "cellHeight")) {
+    return zxv_number(0);
+  }
+  int rows = ((int)zxv_as_number(height) - 8) / numeric(entry, "cellHeight");
+  int columns = ((int)zxv_as_number(width) - 12) / numeric(entry, "cellWidth");
+  rows = rows < 1 ? 1 : rows > 512 ? 512 : rows;
+  columns = columns < 1 ? 1 : columns > 1024 ? 1024 : columns;
+  int engine = engine_id(entry);
+  zx_value info = terminal_engine_info(engine);
+  if (rows != numeric(info, "rows") || columns != numeric(info, "columns")) {
+    if (!zxv_truth(terminal_engine_resize(engine, rows, columns))) {
+      return zxv_number(0);
+    }
+    zx_value dimensions[] = {zxv_number(rows), zxv_number(columns)};
+    transport(pool, id, TERMINAL_IO_RESIZE, dimensions, 2);
+    info = terminal_engine_info(engine);
+  }
+  zx_value view =
+      zxv_truth(property(info, "dirty")) ? terminal_engine_changes(engine) : zxv_null();
+  zx_value values[] = {width, height, blink, view};
+  return transport(pool, id, TERMINAL_IO_DRAW, values, 4);
 }
 
 zx_value terminal_image(double handle) {
@@ -119,44 +309,116 @@ zx_value terminal_image(double handle) {
 
 zx_value terminal_key(zx_value pool, zx_value id, zx_value name, zx_value mods,
                       zx_value binding) {
-  zx_value values[] = {name, mods, binding};
-  return true_result(session(pool, id, TERMINAL_KEY, values, 3));
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null()) || !zxv_truth(property(entry, "writable"))) {
+    return zxv_boolean(0);
+  }
+  int engine = engine_id(entry), mode = (int)zxv_as_number(binding);
+  zxv_truth(
+      terminal_engine_scroll(engine, -numeric(terminal_engine_info(engine), "offset")));
+  zxv_truth(terminal_engine_select(engine, 0, 0, 4));
+  bool accepted;
+  if (mode == 1 || mode == 2) {
+    zx_value bytes = zxv_array();
+    zxv_set(bytes, zxv_number(0), zxv_number(mode == 1 ? 8 : 127));
+    accepted = zxv_truth(terminal_engine_raw(engine, bytes));
+  } else {
+    accepted = zxv_truth(terminal_engine_key(
+        engine, mode == 3 ? zxv_string("Delete") : name, (int)zxv_as_number(mods)));
+  }
+  flush(pool, id, entry);
+  return zxv_boolean(accepted);
 }
 
 void terminal_paste(zx_value pool, zx_value id, zx_value text) {
-  session(pool, id, TERMINAL_PASTE, &text, 1);
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null()) || !zxv_truth(property(entry, "writable"))) {
+    return;
+  }
+  int engine = engine_id(entry);
+  zxv_truth(
+      terminal_engine_scroll(engine, -numeric(terminal_engine_info(engine), "offset")));
+  zxv_truth(terminal_engine_select(engine, 0, 0, 4));
+  if (!zxv_truth(terminal_engine_paste(engine, terminal_utf8(text)))) {
+    zxv_throw(zxv_string("Terminal paste exceeds the available output buffer"));
+  }
+  flush(pool, id, entry);
 }
 
 zx_value terminal_pointer(zx_value pool, zx_value id, zx_value x, zx_value y,
                           zx_value mode, zx_value button, zx_value mods) {
-  zx_value values[] = {x, y, mode, button, mods};
-  return true_result(session(pool, id, TERMINAL_POINTER, values, 5));
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null())) {
+    return zxv_boolean(0);
+  }
+  int cw = numeric(entry, "cellWidth"), ch = numeric(entry, "cellHeight");
+  if (!cw || !ch) {
+    return zxv_boolean(0);
+  }
+  int row = ((int)zxv_as_number(y) - 4) / ch, column = ((int)zxv_as_number(x) - 6) / cw;
+  int engine = engine_id(entry);
+  zx_value info = terminal_engine_info(engine);
+  row = row < 0 ? 0 : row >= numeric(info, "rows") ? numeric(info, "rows") - 1 : row;
+  column = column < 0                           ? 0
+           : column >= numeric(info, "columns") ? numeric(info, "columns") - 1
+                                                : column;
+  int operation = (int)zxv_as_number(mode), pressed = (int)zxv_as_number(button);
+  bool reported = zxv_truth(terminal_engine_mouse(engine, row, column, operation,
+                                                  pressed, (int)zxv_as_number(mods)));
+  if (!reported && operation != 5 &&
+      (operation >= 3 || pressed == 1 || operation == 1)) {
+    zxv_truth(terminal_engine_select(engine, row, column, operation));
+  }
+  flush(pool, id, entry);
+  return zxv_boolean(reported);
 }
 
 void terminal_scroll_session(zx_value pool, zx_value id, zx_value amount,
                              zx_value pages) {
-  if (zxv_equal(pages, zxv_undefined())) {
-    pages = zxv_boolean(0);
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null())) {
+    return;
   }
-  zx_value values[] = {amount, pages};
-  session(pool, id, TERMINAL_SCROLL, values, 2);
+  int engine = engine_id(entry);
+  double rows = zxv_as_number(amount);
+  if (zxv_truth(pages)) {
+    rows *= numeric(terminal_engine_info(engine), "rows") - 1;
+  }
+  rows = rows < -1000000000 ? -1000000000 : rows > 1000000000 ? 1000000000 : rows;
+  zxv_truth(terminal_engine_scroll(engine, (int)rows));
 }
 
 zx_value terminal_selection_text(zx_value pool, zx_value id) {
-  return session(pool, id, TERMINAL_SELECTION, NULL, 0);
+  zx_value entry = record(pool, id);
+  return zxv_equal(entry, zxv_null()) ? zxv_string("")
+                                      : terminal_engine_selection(engine_id(entry));
 }
 
 zx_value terminal_find_text(zx_value pool, zx_value id, zx_value query,
                             zx_value direction) {
-  zx_value values[] = {query, direction};
-  return true_result(session(pool, id, TERMINAL_FIND, values, 2));
+  zx_value entry = record(pool, id);
+  return zxv_boolean(
+      !zxv_equal(entry, zxv_null()) &&
+      zxv_truth(terminal_engine_find(engine_id(entry), query,
+                                     zxv_as_number(direction) < 0 ? -1 : 1)));
 }
 
 zx_value terminal_scroll_offset(zx_value pool, zx_value id) {
-  return session(pool, id, TERMINAL_SCROLL_OFFSET, NULL, 0);
+  zx_value entry = record(pool, id);
+  return zxv_equal(entry, zxv_null())
+             ? zxv_number(0)
+             : property(terminal_engine_info(engine_id(entry)), "offset");
 }
 
 zx_value terminal_link_at_point(zx_value pool, zx_value id, zx_value x, zx_value y) {
-  zx_value values[] = {x, y};
-  return session(pool, id, TERMINAL_LINK_AT, values, 2);
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null())) {
+    return zxv_null();
+  }
+  int cw = numeric(entry, "cellWidth"), ch = numeric(entry, "cellHeight");
+  if (!cw || !ch || zxv_as_number(x) < 6 || zxv_as_number(y) < 4) {
+    return zxv_null();
+  }
+  return terminal_engine_link(engine_id(entry), ((int)zxv_as_number(y) - 4) / ch,
+                              ((int)zxv_as_number(x) - 6) / cw);
 }

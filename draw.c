@@ -9,22 +9,26 @@ static void rgb(cairo_t *cr, uint32_t color) {
                        (color & 255) / 255.0);
 }
 
-static VTermColor vt_color(uint32_t color) {
-  VTermColor result;
-  vterm_color_rgb(&result, color >> 16, color >> 8, color);
-  return result;
-}
-
-void terminal_colors(Terminal *term) {
-  VTermColor fg = vt_color(term->foreground), bg = vt_color(term->background);
-  vterm_screen_set_default_colors(term->screen, &fg, &bg);
-  term->dirty = true;
-}
-
 static uint32_t color(Terminal *term, VTermColor value) {
-  vterm_screen_convert_color_to_rgb(term->screen, &value);
+  (void)term;
   return (uint32_t)value.rgb.red << 16 | (uint32_t)value.rgb.green << 8 |
          value.rgb.blue;
+}
+
+void terminal_cell(Terminal *term, TerminalPoint point, VTermScreenCell *cell) {
+  int row = point.row + term->offset;
+  *cell = (VTermScreenCell){.width = 1};
+  if (row >= 0 && row < term->rows && point.column >= 0 &&
+      point.column < term->columns && term->display) {
+    *cell = term->display[(size_t)row * term->columns + point.column];
+  }
+}
+
+bool terminal_is_selected(Terminal *term, TerminalPoint point) {
+  int row = point.row + term->offset;
+  return row >= 0 && row < term->rows && point.column >= 0 &&
+         point.column < term->columns && term->display_selection &&
+         term->display_selection[(size_t)row * term->columns + point.column];
 }
 
 void terminal_measure(Terminal *term) {
@@ -39,6 +43,20 @@ void terminal_measure(Terminal *term) {
   term->cell_height =
       MAX(1, PANGO_PIXELS_CEIL(pango_font_metrics_get_ascent(metrics) +
                                pango_font_metrics_get_descent(metrics)));
+  FcPattern *request = FcPatternCreate();
+  FcPatternAddString(request, FC_FAMILY, (const FcChar8 *)term->font);
+  FcConfigSubstitute(NULL, request, FcMatchPattern);
+  FcDefaultSubstitute(request);
+  FcResult result;
+  FcPattern *match = FcFontMatch(NULL, request, &result);
+  int spacing = 0;
+  term->monospace =
+      match && FcPatternGetInteger(match, FC_SPACING, 0, &spacing) == FcResultMatch &&
+      (spacing == FC_MONO || spacing == FC_CHARCELL);
+  if (match) {
+    FcPatternDestroy(match);
+  }
+  FcPatternDestroy(request);
   pango_font_metrics_unref(metrics);
   pango_font_description_free(font);
   g_object_unref(context);
@@ -221,15 +239,74 @@ static void draw_cell(cairo_t *cr, PangoLayout *layout, PangoFontDescription *fo
   }
 }
 
+/* Plain fixed-pitch text is shaped once per run. Complex cells retain their
+ * individual cell clips, including combining sequences and double-width text. */
+static int plain_run(cairo_t *cr, PangoLayout *layout, PangoFontDescription *font,
+                     Terminal *term, int row, int column) {
+  if (!term->monospace) {
+    return 0;
+  }
+  const VTermScreenCell *first = &term->display[(size_t)row * term->columns + column];
+  char text[1024];
+  int count = 0;
+  for (int col = column; col < term->columns; col++) {
+    const VTermScreenCell *cell = &term->display[(size_t)row * term->columns + col];
+    if (cell->width != 1 || cell->chars[0] < 32 || cell->chars[0] > 126 ||
+        cell->chars[1] || cell->hyperlink || cell->attrs.reverse ||
+        cell->attrs.conceal || cell->attrs.underline || cell->attrs.strike ||
+        cell->attrs.bold != first->attrs.bold ||
+        cell->attrs.italic != first->attrs.italic ||
+        color(term, cell->fg) != color(term, first->fg) ||
+        color(term, cell->bg) != color(term, first->bg) ||
+        VTERM_COLOR_IS_DEFAULT_BG(&cell->bg) != VTERM_COLOR_IS_DEFAULT_BG(&first->bg) ||
+        term->display_selection[(size_t)row * term->columns + col] ||
+        (!term->offset && term->cursor_visible && term->cursor.row == row &&
+         term->cursor.col == col)) {
+      break;
+    }
+    text[count++] = (char)cell->chars[0];
+  }
+  if (count < 2) {
+    return 0;
+  }
+  int x = 6 + column * term->cell_width, y = 4 + row * term->cell_height;
+  int width = count * term->cell_width;
+  if (!VTERM_COLOR_IS_DEFAULT_BG(&first->bg)) {
+    rect(cr, color(term, first->bg), x, y, width, term->cell_height);
+  }
+  pango_font_description_set_weight(font, first->attrs.bold && term->allow_bold
+                                              ? PANGO_WEIGHT_BOLD
+                                              : PANGO_WEIGHT_NORMAL);
+  pango_font_description_set_style(font, first->attrs.italic ? PANGO_STYLE_ITALIC
+                                                             : PANGO_STYLE_NORMAL);
+  pango_layout_set_font_description(layout, font);
+  pango_layout_set_text(layout, text, count);
+  cairo_save(cr);
+  cairo_rectangle(cr, x, y, width, term->cell_height);
+  cairo_clip(cr);
+  rgb(cr, color(term, first->fg));
+  cairo_move_to(cr, x, y);
+  pango_cairo_show_layout(cr, layout);
+  cairo_restore(cr);
+  return count;
+}
+
 bool terminal_draw(Terminal *term, cairo_surface_t *backdrop, int opacity) {
   int width = term->width, height = term->height;
   if (width < 1 || height < 1) {
     return false;
   }
-  cairo_surface_t *surface =
-      cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
+  bool full = term->full_dirty || !term->surface;
+  if (!term->surface || cairo_image_surface_get_width(term->surface) != width ||
+      cairo_image_surface_get_height(term->surface) != height) {
+    if (term->surface) {
+      cairo_surface_destroy(term->surface);
+    }
+    term->surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
+    full = true;
+  }
+  cairo_surface_t *surface = term->surface;
   if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
-    cairo_surface_destroy(surface);
     return false;
   }
   cairo_t *cr = cairo_create(surface);
@@ -238,11 +315,35 @@ bool terminal_draw(Terminal *term, cairo_surface_t *backdrop, int opacity) {
   pango_font_description_set_family(font, term->font);
   pango_font_description_set_absolute_size(font, term->font_size * PANGO_SCALE);
   pango_layout_set_single_paragraph_mode(layout, TRUE);
-  paint_backdrop(cr, term, backdrop, opacity);
+  PangoAttrList *attributes = pango_attr_list_new();
+  pango_attr_list_insert(attributes,
+                         pango_attr_font_features_new("liga=0,clig=0,kern=0"));
+  pango_layout_set_attributes(layout, attributes);
+  pango_attr_list_unref(attributes);
+  if (full) {
+    paint_backdrop(cr, term, backdrop, opacity);
+  }
   for (int row = 0; row < term->rows; row++) {
-    for (int col = 0; col < term->columns; col++) {
-      draw_cell(cr, layout, font, term, (TerminalPoint){row - term->offset, col});
+    if (!full && !term->dirty_rows[row]) {
+      continue;
     }
+    if (!full) {
+      cairo_save(cr);
+      cairo_rectangle(cr, 0, 4 + row * term->cell_height, width, term->cell_height);
+      cairo_clip(cr);
+      paint_backdrop(cr, term, backdrop, opacity);
+      cairo_restore(cr);
+    }
+    for (int col = 0; col < term->columns;) {
+      int count = plain_run(cr, layout, font, term, row, col);
+      if (count) {
+        col += count;
+      } else {
+        draw_cell(cr, layout, font, term, (TerminalPoint){row - term->offset, col});
+        col++;
+      }
+    }
+    term->dirty_rows[row] = false;
   }
   if (term->history_count && term->offset) {
     int total = term->history_count + term->rows;
@@ -276,7 +377,6 @@ bool terminal_draw(Terminal *term, cairo_surface_t *backdrop, int opacity) {
   pango_font_description_free(font);
   g_object_unref(layout);
   cairo_destroy(cr);
-  cairo_surface_destroy(surface);
-  term->dirty = false;
+  term->full_dirty = term->dirty = false;
   return true;
 }

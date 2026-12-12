@@ -1,6 +1,9 @@
+import "./engine";
 import type { ImageHandle } from "ziran";
 import {
   terminal_create,
+  terminal_dispose,
+  terminal_capabilities,
   terminal_request_backdrop,
   terminal_set_backdrop,
   terminal_read_config,
@@ -47,6 +50,7 @@ export interface Profile {
   ambiguousWidthWide?: boolean;
 }
 
+export const dispose = terminal_dispose as (pool: SessionPool) => void;
 export const create = terminal_create as () => SessionPool;
 export const loadBackdrop = terminal_request_backdrop as (
   path: string
@@ -139,3 +143,13 @@ export function scroll(
 ): void {
   terminal_scroll_session(pool, id, amount, pages);
 }
+
+export interface TerminalCapabilities {
+  version: number;
+  pty: boolean;
+  drawing: boolean;
+  clipboard: boolean;
+  reason: string;
+}
+
+export const capabilities = terminal_capabilities as () => TerminalCapabilities;

@@ -2,14 +2,15 @@
   "prepare": "zx_terminal_prepare",
   "native": {
     "sources": [
-      "pty.c", "screen.c", "draw.c", "bindings.c",
-      "vendor/libvterm/src/encoding.c", "vendor/libvterm/src/keyboard.c",
-      "vendor/libvterm/src/mouse.c", "vendor/libvterm/src/parser.c",
-      "vendor/libvterm/src/pen.c", "vendor/libvterm/src/screen.c",
-      "vendor/libvterm/src/state.c", "vendor/libvterm/src/unicode.c",
-      "vendor/libvterm/src/vterm.c"
+      "pty.c",
+      "draw.c",
+      "bindings.c"
     ],
-    "packages": ["pangocairo", "fontconfig", "gdk-pixbuf-2.0"]
+    "packages": [
+      "pangocairo",
+      "fontconfig",
+      "gdk-pixbuf-2.0"
+    ]
   },
   "web": null
 }

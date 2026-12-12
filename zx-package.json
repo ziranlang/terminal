@@ -2,6 +2,32 @@
   "format": 1,
   "name": "ziran/terminal",
   "description": "Terminal sessions with a VT screen and scrollback.",
-  "entries": { "terminal": { "source": "terminal.ts", "kind": "library" } },
-  "hosts": { "service": "service.json", "link_service": true, "include": ["commands.h", "terminal.h", "vterm.h", "vendor/libvterm"] }
+  "entries": {
+    "terminal": {
+      "source": "terminal.ts",
+      "kind": "library"
+    },
+    "engine": {
+      "source": "engine.ts",
+      "kind": "library"
+    },
+    "view": {
+      "source": "view.ts",
+      "kind": "library"
+    }
+  },
+  "hosts": {
+    "service": "service.json",
+    "link_service": true,
+    "include": [
+      "commands.h",
+      "terminal.h",
+      "vterm.h",
+      "vendor/libvterm",
+      "engine.h"
+    ]
+  },
+  "assets": [
+    "view.css"
+  ]
 }

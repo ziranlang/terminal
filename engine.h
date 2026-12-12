@@ -1,0 +1,36 @@
+#ifndef ZIRAN_TERMINAL_ENGINE_H
+#define ZIRAN_TERMINAL_ENGINE_H
+
+#include <stdbool.h>
+#include <ziran_value.h>
+
+int terminal_engine_create(int rows, int columns, int history);
+void terminal_engine_close(int id);
+zx_value terminal_engine_feed(int id, zx_value bytes);
+zx_value terminal_engine_resize(int id, int rows, int columns);
+zx_value terminal_engine_snapshot(int id);
+zx_value terminal_engine_changes(int id);
+zx_value terminal_engine_output(int id);
+zx_value terminal_engine_key(int id, zx_value name, int modifiers);
+zx_value terminal_engine_paste(int id, zx_value bytes);
+zx_value terminal_engine_scroll(int id, int rows);
+
+zx_value terminal_engine_history(int id, int limit);
+zx_value terminal_engine_select(int id, int row, int column, int mode);
+zx_value terminal_engine_selection(int id);
+zx_value terminal_engine_find(int id, zx_value query, int direction);
+zx_value terminal_engine_mouse(int id, int row, int column, int mode, int button,
+                               int modifiers);
+zx_value terminal_engine_colors(int id, unsigned foreground, unsigned background,
+                                bool ambiguous);
+
+zx_value terminal_engine_link(int id, int row, int column);
+zx_value terminal_engine_info(int id);
+void terminal_engine_redraw(int id);
+
+zx_value terminal_engine_raw(int id, zx_value bytes);
+zx_value terminal_utf8(zx_value text);
+zx_value terminal_engine_take_clipboard(int id);
+zx_value terminal_engine_reply_clipboard(int id, zx_value bytes);
+
+#endif

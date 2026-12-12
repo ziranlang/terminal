@@ -100,3 +100,7 @@ export declare function terminal_link_at_point(
   x: number,
   y: number
 ): string | null;
+
+export declare function terminal_capabilities(): import("./terminal").TerminalCapabilities;
+
+export function terminal_dispose(pool: unknown): void;

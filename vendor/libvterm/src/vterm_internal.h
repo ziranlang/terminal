@@ -1,7 +1,7 @@
 #ifndef __VTERM_INTERNAL_H__
 #define __VTERM_INTERNAL_H__
 
-#include "vterm.h"
+#include "../include/vterm.h"
 
 #include <stdarg.h>
 

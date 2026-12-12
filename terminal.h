@@ -21,9 +21,13 @@ typedef struct {
   int id, fd, status;
   pid_t child;
   GByteArray *output;
-  VTerm *vt;
-  VTermScreen *screen;
-  VTermState *state;
+  VTermScreenCell *display;
+  bool *display_selection;
+  size_t display_length;
+  cairo_surface_t *surface;
+  bool dirty_rows[TERMINAL_MAX_ROWS];
+  bool full_dirty, monospace;
+  int display_rows, display_columns;
   int rows, columns, history_limit, history_capacity, history_count, history_start,
       offset;
   TerminalLine *history;
@@ -56,6 +60,7 @@ bool terminal_spawn(Terminal *, const char *, const char *, const char *);
 void terminal_stop(Terminal *);
 void terminal_close(Terminal *);
 void terminal_pump(Terminal *);
+GByteArray *terminal_read(Terminal *);
 void terminal_resize(Terminal *, int rows, int columns);
 void terminal_screen_resize(Terminal *, int rows, int columns);
 void terminal_queue(Terminal *, const char *, size_t);
