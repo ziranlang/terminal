@@ -294,7 +294,7 @@ zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
   if (!zxv_truth(terminal_engine_history(engine, (int)zxv_as_number(values[2]))) ||
       !zxv_truth(terminal_engine_colors(engine, (unsigned)zxv_as_number(values[3]),
                                         (unsigned)zxv_as_number(values[4]),
-                                        zxv_truth(values[10])))) {
+                                        values[10]))) {
     return zxv_boolean(0);
   }
   zx_value metrics = transport(pool, id, TERMINAL_IO_MEASURE, NULL, 0);

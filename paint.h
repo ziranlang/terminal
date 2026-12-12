@@ -48,48 +48,55 @@ static bool paint_cursor(Engine *engine, int row, int column, bool blink) {
 }
 
 static bool paint_plain(Engine *engine, const VTermScreenCell *cell, int row,
-                        int column) {
-  return cell->width == 1 && cell->chars[0] >= 32 && cell->chars[0] <= 126 &&
+                        int column, int cursor) {
+  uint32_t code = cell->chars[0];
+  return code >= 32 && code <= 126 && column != cursor && cell->width == 1 &&
          !cell->chars[1] && !cell->hyperlink && !cell->attrs.reverse &&
          !cell->attrs.conceal && !cell->attrs.underline && !cell->attrs.strike &&
-         !(engine->selected &&
-           selected(engine, (Point){row - engine->offset, column})) &&
-         !(!engine->offset && engine->cursor_visible && engine->cursor.row == row &&
-           engine->cursor.col == column);
+         !(engine->selected && selected(engine, (Point){row - engine->offset, column}));
 }
 
 static int paint_run(Engine *engine, const TerminalPaint *paint,
-                     const VTermScreenCell *cells, int row, int column,
+                     const VTermScreenCell *cells, int row, int column, int cursor,
                      zx_value commands) {
-  if (!paint->monospace || !paint_plain(engine, &cells[column], row, column)) {
+  const VTermScreenCell *first = &cells[column];
+  if (!paint->monospace || !paint_plain(engine, first, row, column, cursor)) {
     return 0;
   }
-  const VTermScreenCell *first = &cells[column];
-  unsigned fg = rgb(engine, first->fg), bg = rgb(engine, first->bg);
-  char text[COLUMN_LIMIT + 1];
-  text[0] = (char)first->chars[0];
+  unsigned fg = rgb(engine, &first->fg), bg = rgb(engine, &first->bg);
+  // Resolve a repeated palette index once per run. Other indices and direct
+  // colors can still join the run when their displayed colors agree.
+  int fg_index = VTERM_COLOR_IS_INDEXED(&first->fg) ? first->fg.indexed.idx : -1;
+  int bg_index = VTERM_COLOR_IS_INDEXED(&first->bg) ? first->bg.indexed.idx : -1;
+  bool default_bg = VTERM_COLOR_IS_DEFAULT_BG(&first->bg);
+  bool bold = first->attrs.bold, italic = first->attrs.italic;
+  // Plain cells are already single ASCII scalars. Build the ZX string
+  // directly, without encoding a temporary byte buffer and decoding it again.
+  zx_value letters = zxv_array();
+  zxv_set(letters, zxv_number(0), zxv_char(first->chars[0]));
   int count = 1;
   for (int col = column + 1; col < engine->columns; col++) {
     const VTermScreenCell *cell = &cells[col];
-    if (!paint_plain(engine, cell, row, col) || cell->attrs.bold != first->attrs.bold ||
-        cell->attrs.italic != first->attrs.italic || rgb(engine, cell->fg) != fg ||
-        rgb(engine, cell->bg) != bg ||
-        VTERM_COLOR_IS_DEFAULT_BG(&cell->bg) != VTERM_COLOR_IS_DEFAULT_BG(&first->bg)) {
+    if (!paint_plain(engine, cell, row, col, cursor) || cell->attrs.bold != bold ||
+        cell->attrs.italic != italic ||
+        VTERM_COLOR_IS_DEFAULT_BG(&cell->bg) != default_bg ||
+        resolve_rgb(engine, &cell->fg, fg_index, fg) != fg ||
+        resolve_rgb(engine, &cell->bg, bg_index, bg) != bg) {
       break;
     }
-    text[count++] = (char)cell->chars[0];
+    zxv_set(letters, zxv_number(count), zxv_char(cell->chars[0]));
+    count++;
   }
   if (count < 2) {
     return 0;
   }
-  text[count] = 0;
   int x = 6 + column * paint->cw, y = 4 + row * paint->ch;
-  if (!VTERM_COLOR_IS_DEFAULT_BG(&first->bg)) {
+  if (!default_bg) {
     paint_rect(commands, bg, x, y, count * paint->cw, paint->ch);
   }
   paint_command(commands, TERMINAL_PAINT_TEXT, x, y, count * paint->cw, paint->ch, fg,
-                first->attrs.bold && paint->bold ? 700 : 400, first->attrs.italic,
-                zxv_string(text));
+                bold && paint->bold ? 700 : 400, italic,
+                zxv_method1(letters, "join", zxv_string("")));
   return count;
 }
 
@@ -101,8 +108,8 @@ static void paint_cell(Engine *engine, const TerminalPaint *paint,
   }
   int x = 6 + column * paint->cw, y = 4 + row * paint->ch;
   int width = paint->cw * (cell->width > 0 ? cell->width : 1), height = paint->ch;
-  unsigned fg = cell->hyperlink ? 0x5a8fd8 : rgb(engine, cell->fg);
-  unsigned bg = rgb(engine, cell->bg);
+  unsigned fg = cell->hyperlink ? 0x5a8fd8 : rgb(engine, &cell->fg);
+  unsigned bg = rgb(engine, &cell->bg);
   bool opaque = !VTERM_COLOR_IS_DEFAULT_BG(&cell->bg);
   if (cell->attrs.reverse) {
     unsigned swap = fg;
@@ -271,7 +278,7 @@ zx_value terminal_engine_paint(int id, zx_value options) {
         col++;
         continue;
       }
-      int count = paint_run(engine, &paint, cells, row, col, commands);
+      int count = paint_run(engine, &paint, cells, row, col, cursor, commands);
       if (count) {
         col += count;
       } else {

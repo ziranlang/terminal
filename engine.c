@@ -158,7 +158,9 @@ static int move_cursor(VTermPos cursor, VTermPos previous, int visible, void *us
   engine->cursor = cursor;
   engine->cursor_visible = visible != 0;
   damage((VTermRect){previous.row, previous.row + 1, 0, engine->columns}, engine);
-  damage((VTermRect){cursor.row, cursor.row + 1, 0, engine->columns}, engine);
+  if (cursor.row != previous.row) {
+    damage((VTermRect){cursor.row, cursor.row + 1, 0, engine->columns}, engine);
+  }
   return 1;
 }
 
@@ -553,12 +555,23 @@ static void field(zx_value object, const char *name, zx_value value) {
   zxv_set(object, zxv_string(name), value);
 }
 
-static uint32_t rgb(Engine *engine, VTermColor color) {
-  if (VTERM_COLOR_IS_INDEXED(&color)) {
-    vterm_screen_convert_color_to_rgb(engine->screen, &color);
+static uint32_t resolve_rgb(Engine *engine, const VTermColor *color, int known_index,
+                            uint32_t known_rgb) {
+  if (VTERM_COLOR_IS_INDEXED(color)) {
+    if (color->indexed.idx == known_index) {
+      return known_rgb;
+    }
+    VTermColor resolved = *color;
+    vterm_screen_convert_color_to_rgb(engine->screen, &resolved);
+    return (uint32_t)resolved.rgb.red << 16 | (uint32_t)resolved.rgb.green << 8 |
+           resolved.rgb.blue;
   }
-  return (uint32_t)color.rgb.red << 16 | (uint32_t)color.rgb.green << 8 |
-         color.rgb.blue;
+  return (uint32_t)color->rgb.red << 16 | (uint32_t)color->rgb.green << 8 |
+         color->rgb.blue;
+}
+
+static uint32_t rgb(Engine *engine, const VTermColor *color) {
+  return resolve_rgb(engine, color, -1, 0);
 }
 
 static zx_value cell_value(Engine *engine, const VTermScreenCell *cell) {
@@ -569,8 +582,8 @@ static zx_value cell_value(Engine *engine, const VTermScreenCell *cell) {
   }
   field(result, "chars", chars);
   field(result, "width", zxv_number(cell->width));
-  field(result, "foreground", zxv_number(rgb(engine, cell->fg)));
-  field(result, "background", zxv_number(rgb(engine, cell->bg)));
+  field(result, "foreground", zxv_number(rgb(engine, &cell->fg)));
+  field(result, "background", zxv_number(rgb(engine, &cell->bg)));
   field(result, "defaultBackground", zxv_boolean(VTERM_COLOR_IS_DEFAULT_BG(&cell->bg)));
   const VTermScreenCellAttrs *a = &cell->attrs;
   unsigned attrs = a->bold | a->underline << 1 | a->italic << 3 | a->blink << 4 |
@@ -1056,7 +1069,7 @@ zx_value terminal_engine_mouse(int id, int row, int column, int mode, int button
 }
 
 zx_value terminal_engine_colors(int id, unsigned foreground, unsigned background,
-                                bool ambiguous) {
+                                zx_value ambiguous) {
   Engine *engine = lookup(id);
   if (!engine || foreground > 0xffffff || background > 0xffffff) {
     return zxv_boolean(false);
@@ -1065,7 +1078,7 @@ zx_value terminal_engine_colors(int id, unsigned foreground, unsigned background
   vterm_color_rgb(&fg, foreground >> 16, foreground >> 8, foreground);
   vterm_color_rgb(&bg, background >> 16, background >> 8, background);
   vterm_screen_set_default_colors(engine->screen, &fg, &bg);
-  vterm_state_set_ambiguous_width(engine->state, ambiguous);
+  vterm_state_set_ambiguous_width(engine->state, zxv_truth(ambiguous));
   all_dirty(engine);
   return zxv_boolean(true);
 }

@@ -23,7 +23,7 @@ zx_value terminal_engine_find(int id, zx_value query, int direction);
 zx_value terminal_engine_mouse(int id, int row, int column, int mode, int button,
                                int modifiers);
 zx_value terminal_engine_colors(int id, unsigned foreground, unsigned background,
-                                bool ambiguous);
+                                zx_value ambiguous);
 
 zx_value terminal_engine_link(int id, int row, int column);
 bool terminal_engine_dirty(int id);
