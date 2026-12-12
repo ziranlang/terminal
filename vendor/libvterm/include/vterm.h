@@ -518,6 +518,7 @@ typedef struct {
     unsigned int dhl       : 2; /* On a DECDHL line (1=top 2=bottom) */
     unsigned int small     : 1;
     unsigned int baseline  : 2;
+    unsigned int protected_cell : 1; /* DEC selective erase */
 } VTermScreenCellAttrs;
 
 enum {
@@ -606,6 +607,9 @@ typedef enum {
 int vterm_screen_get_attrs_extent(const VTermScreen *screen, VTermRect *extent, VTermPos pos, VTermAttrMask attrs);
 
 int vterm_screen_get_cell(const VTermScreen *screen, VTermPos pos, VTermScreenCell *cell);
+/* Copy a complete row with the same widths and colours as get_cell.
+ * Return its column count, or zero for an invalid row or short buffer. */
+int vterm_screen_get_row(const VTermScreen *screen, int row, VTermScreenCell *cells, int capacity);
 
 int vterm_screen_is_eol(const VTermScreen *screen, VTermPos pos);
 

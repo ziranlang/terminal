@@ -35,7 +35,8 @@ typedef struct {
   int cursor_shape, mouse_mode, pushed_rows;
   bool continuation[ROW_LIMIT], resizing, selected, selecting;
   Point anchor, caret;
-  bool dirty[ROW_LIMIT], dirty_any;
+  unsigned int dirty[ROW_LIMIT];
+  bool dirty_any;
   char title[512];
   size_t title_length;
   char *links[128];
@@ -75,11 +76,18 @@ static void all_dirty(Engine *engine) {
 }
 
 static void remember_lines(Engine *engine, int start, int end) {
-  for (int row = start; row < end && row < engine->rows; row++) {
-    if (row >= 0) {
-      engine->continuation[row] =
-          vterm_state_get_lineinfo(engine->state, row)->continuation;
-    }
+  if (start < 0) {
+    start = 0;
+  }
+  if (end > engine->rows) {
+    end = engine->rows;
+  }
+  if (end <= start) {
+    return;
+  }
+  const VTermLineInfo *lines = vterm_state_get_lineinfo(engine->state, start);
+  for (int row = start; row < end; row++) {
+    engine->continuation[row] = lines[row - start].continuation;
   }
 }
 
@@ -88,14 +96,22 @@ static void mark_rows(Engine *engine, VTermRect rect, bool invalidate) {
     remember_lines(engine, rect.start_row,
                    rect.end_row + (rect.end_col == engine->columns));
   }
-  for (int row = rect.start_row + engine->offset;
-       row < rect.end_row + engine->offset && row < engine->rows; row++) {
-    if (row >= 0) {
-      engine->dirty[row] = true;
-      engine->dirty_any = true;
-      if (invalidate && engine->paint_ready) {
-        engine->painted[row] = zxv_null();
-      }
+  int start = rect.start_row + engine->offset;
+  int end = rect.end_row + engine->offset;
+  if (start < 0) {
+    start = 0;
+  }
+  if (end > engine->rows) {
+    end = engine->rows;
+  }
+  if (start >= end) {
+    return;
+  }
+  engine->dirty_any = true;
+  memset(engine->dirty + start, 0xff, (size_t)(end - start) * sizeof *engine->dirty);
+  if (invalidate && engine->paint_ready) {
+    for (int row = start; row < end; row++) {
+      engine->painted[row] = zxv_null();
     }
   }
 }
@@ -120,7 +136,19 @@ static int move_rect(VTermRect dest, VTermRect source, void *user) {
             (size_t)rows * sizeof *engine->painted);
   }
   // Expose the same damage to consumers even when drawing can reuse a row.
-  mark_rows(engine, source, !whole);
+  if (source.start_row <= dest.end_row && dest.start_row <= source.end_row) {
+    if (source.start_row < dest.start_row) {
+      dest.start_row = source.start_row;
+    }
+    if (source.end_row > dest.end_row) {
+      dest.end_row = source.end_row;
+    }
+    if (source.end_col > dest.end_col) {
+      dest.end_col = source.end_col;
+    }
+  } else {
+    mark_rows(engine, source, !whole);
+  }
   mark_rows(engine, dest, !whole);
   return 1;
 }
@@ -238,14 +266,22 @@ static int push_line(int columns, const VTermScreenCell *cells, void *user) {
   if (engine->alternate || !engine->history_limit) {
     return 0;
   }
-  VTermScreenCell *copy = malloc((size_t)columns * sizeof *copy);
+  // A full ring can overwrite its oldest allocation when the width is unchanged.
+  HistoryRow *oldest = engine->history_count == engine->history_limit
+                           ? &engine->history[engine->history_start]
+                           : NULL;
+  VTermScreenCell *copy = oldest && oldest->columns == columns
+                              ? oldest->cells
+                              : malloc((size_t)columns * sizeof *copy);
   if (!copy) {
     engine->failed = true;
     return 0;
   }
   memcpy(copy, cells, (size_t)columns * sizeof *copy);
-  if (engine->history_count == engine->history_limit) {
-    free(engine->history[engine->history_start].cells);
+  if (oldest) {
+    if (copy != oldest->cells) {
+      free(oldest->cells);
+    }
     engine->history_start = (engine->history_start + 1) % engine->history_capacity;
     engine->history_count--;
   }
@@ -496,7 +532,9 @@ static void field(zx_value object, const char *name, zx_value value) {
 }
 
 static uint32_t rgb(Engine *engine, VTermColor color) {
-  vterm_screen_convert_color_to_rgb(engine->screen, &color);
+  if (VTERM_COLOR_IS_INDEXED(&color)) {
+    vterm_screen_convert_color_to_rgb(engine->screen, &color);
+  }
   return (uint32_t)color.rgb.red << 16 | (uint32_t)color.rgb.green << 8 |
          color.rgb.blue;
 }
@@ -556,9 +594,12 @@ static void ordered(Engine *engine, Point *first, Point *last) {
 }
 
 static bool selected(Engine *engine, Point point) {
+  if (!engine->selected) {
+    return false;
+  }
   Point first, last;
   ordered(engine, &first, &last);
-  return engine->selected && !before(point, first) && !before(last, point);
+  return !before(point, first) && !before(last, point);
 }
 
 static zx_value snapshot(int id, bool changes) {

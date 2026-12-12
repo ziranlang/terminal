@@ -52,7 +52,8 @@ static bool paint_plain(Engine *engine, const VTermScreenCell *cell, int row,
   return cell->width == 1 && cell->chars[0] >= 32 && cell->chars[0] <= 126 &&
          !cell->chars[1] && !cell->hyperlink && !cell->attrs.reverse &&
          !cell->attrs.conceal && !cell->attrs.underline && !cell->attrs.strike &&
-         !selected(engine, (Point){row - engine->offset, column}) &&
+         !(engine->selected &&
+           selected(engine, (Point){row - engine->offset, column})) &&
          !(!engine->offset && engine->cursor_visible && engine->cursor.row == row &&
            engine->cursor.col == column);
 }
@@ -66,8 +67,9 @@ static int paint_run(Engine *engine, const TerminalPaint *paint,
   const VTermScreenCell *first = &cells[column];
   unsigned fg = rgb(engine, first->fg), bg = rgb(engine, first->bg);
   char text[COLUMN_LIMIT + 1];
-  int count = 0;
-  for (int col = column; col < engine->columns; col++) {
+  text[0] = (char)first->chars[0];
+  int count = 1;
+  for (int col = column + 1; col < engine->columns; col++) {
     const VTermScreenCell *cell = &cells[col];
     if (!paint_plain(engine, cell, row, col) || cell->attrs.bold != first->attrs.bold ||
         cell->attrs.italic != first->attrs.italic || rgb(engine, cell->fg) != fg ||
@@ -146,6 +148,27 @@ static void paint_cell(Engine *engine, const TerminalPaint *paint,
   }
 }
 
+// A history line can predate a resize. Only its missing suffix needs the
+// current default colors. Complete history rows are already immutable here.
+static const VTermScreenCell *paint_row(Engine *engine, int row,
+                                        VTermScreenCell *buffer) {
+  if (row >= 0) {
+    return vterm_screen_get_row(engine->screen, row, buffer, engine->columns) ? buffer
+                                                                              : NULL;
+  }
+  int at =
+      (engine->history_start + engine->history_count + row) % engine->history_capacity;
+  const HistoryRow *line = &engine->history[at];
+  if (line->columns >= engine->columns) {
+    return line->cells;
+  }
+  memcpy(buffer, line->cells, (size_t)line->columns * sizeof *buffer);
+  for (int col = line->columns; col < engine->columns; col++) {
+    get_cell(engine, (Point){row, col}, &buffer[col]);
+  }
+  return buffer;
+}
+
 /* Save short runs relative to the row, independently of the caller's mutable
  * frame. The background is always restored at its new pixel position. */
 static void copy_commands(zx_value dest, zx_value source, size_t first, int dy) {
@@ -209,8 +232,8 @@ zx_value terminal_engine_paint(int id, zx_value options) {
     paint_command(commands, TERMINAL_PAINT_BACKGROUND, 0, 0, width, height, 0, 0, false,
                   zxv_null());
   }
-  VTermScreenCell *cells = malloc((size_t)engine->columns * sizeof *cells);
-  if (!cells) {
+  VTermScreenCell *buffer = malloc((size_t)engine->columns * sizeof *buffer);
+  if (!buffer) {
     engine->failed = true;
     return zxv_null();
   }
@@ -230,10 +253,24 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       continue;
     }
     size_t first = (size_t)zxv_length(commands);
-    for (int col = 0; col < engine->columns; col++) {
-      get_cell(engine, (Point){row - engine->offset, col}, &cells[col]);
+    const VTermScreenCell *cells = paint_row(engine, row - engine->offset, buffer);
+    if (!cells) {
+      free(buffer);
+      engine->failed = true;
+      return zxv_null();
     }
+    int cursor = !engine->offset && engine->cursor_visible && engine->cursor.row == row
+                     ? engine->cursor.col
+                     : -1;
     for (int col = 0; col < engine->columns;) {
+      // The row background already covered undecorated empty cells.
+      const VTermScreenCell *cell = &cells[col];
+      if (!cell->chars[0] && !engine->selected && col != cursor && !cell->hyperlink &&
+          VTERM_COLOR_IS_DEFAULT_BG(&cell->bg) && !cell->attrs.reverse &&
+          !cell->attrs.underline && !cell->attrs.strike) {
+        col++;
+        continue;
+      }
       int count = paint_run(engine, &paint, cells, row, col, commands);
       if (count) {
         col += count;
@@ -249,7 +286,7 @@ zx_value terminal_engine_paint(int id, zx_value options) {
     }
     engine->dirty[row] = false;
   }
-  free(cells);
+  free(buffer);
   if (zxv_length(commands) && engine->history_count && engine->offset) {
     int total = engine->history_count + engine->rows;
     int thumb = (int)((long long)height * engine->rows / total);
