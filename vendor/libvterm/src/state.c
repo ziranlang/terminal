@@ -289,6 +289,11 @@ static int on_text(const char bytes[], size_t len, void *user)
     state->vt->mode.utf8   ? &state->encoding_utf8 :
                              &state->encoding[state->gr_set];
 
+  /* A chunk beginning with ASCII may end partway through UTF-8. The next
+   * chunk begins with a high byte, so both paths must share decoder state. */
+  if(encoding->enc == state->encoding_utf8.enc)
+    encoding = &state->encoding_utf8;
+
   (*encoding->enc->decode)(encoding->enc, encoding->data,
       codepoints, &npoints, state->gsingle_set ? 1 : maxpoints,
       bytes, &eaten, len);
@@ -2181,6 +2186,8 @@ void vterm_state_reset(VTermState *state, int hard)
     if(default_enc->init)
       (*default_enc->init)(default_enc, state->encoding[i].data);
   }
+
+  (*state->encoding_utf8.enc->init)(state->encoding_utf8.enc, state->encoding_utf8.data);
 
   state->gl_set = 0;
   state->gr_set = 1;

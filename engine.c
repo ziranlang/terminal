@@ -47,7 +47,9 @@ typedef struct {
   bool clipboard_pending;
   VTermSelectionMask clipboard_query;
   int paint_width, paint_height, paint_rows, paint_columns, paint_offset, paint_history;
-  bool paint_ready, paint_blink;
+  bool paint_ready, paint_blink, paint_bold, paint_monospace;
+  int paint_cw, paint_ch;
+  zx_value painted[ROW_LIMIT];
 } Engine;
 
 static Engine *engines[ENGINE_LIMIT];
@@ -66,6 +68,9 @@ static void all_dirty(Engine *engine) {
   engine->dirty_any = true;
   for (int row = 0; row < engine->rows; row++) {
     engine->dirty[row] = true;
+    if (engine->paint_ready) {
+      engine->painted[row] = zxv_null();
+    }
   }
 }
 
@@ -78,8 +83,7 @@ static void remember_lines(Engine *engine, int start, int end) {
   }
 }
 
-static int damage(VTermRect rect, void *user) {
-  Engine *engine = user;
+static void mark_rows(Engine *engine, VTermRect rect, bool invalidate) {
   if (!engine->alternate && !engine->resizing) {
     remember_lines(engine, rect.start_row,
                    rect.end_row + (rect.end_col == engine->columns));
@@ -89,15 +93,36 @@ static int damage(VTermRect rect, void *user) {
     if (row >= 0) {
       engine->dirty[row] = true;
       engine->dirty_any = true;
+      if (invalidate && engine->paint_ready) {
+        engine->painted[row] = zxv_null();
+      }
     }
   }
+}
+
+static int damage(VTermRect rect, void *user) {
+  mark_rows(user, rect, true);
   return 1;
 }
 
 static int move_rect(VTermRect dest, VTermRect source, void *user) {
-  ((Engine *)user)->pushed_rows = 0;
-  damage(source, user);
-  return damage(dest, user);
+  Engine *engine = user;
+  engine->pushed_rows = 0;
+  int rows = dest.end_row - dest.start_row;
+  bool whole = engine->paint_ready && !engine->offset && !engine->resizing &&
+               dest.start_col == 0 && source.start_col == 0 &&
+               dest.end_col == engine->columns && source.end_col == engine->columns &&
+               dest.start_row >= 0 && source.start_row >= 0 && rows > 0 &&
+               rows == source.end_row - source.start_row &&
+               dest.end_row <= engine->rows && source.end_row <= engine->rows;
+  if (whole) {
+    memmove(engine->painted + dest.start_row, engine->painted + source.start_row,
+            (size_t)rows * sizeof *engine->painted);
+  }
+  // Expose the same damage to consumers even when drawing can reuse a row.
+  mark_rows(engine, source, !whole);
+  mark_rows(engine, dest, !whole);
+  return 1;
 }
 
 static int move_cursor(VTermPos cursor, VTermPos previous, int visible, void *user) {
@@ -1126,6 +1151,17 @@ zx_value terminal_engine_link(int id, int row, int column) {
     return zxv_concat(zxv_string("mailto:"), email);
   }
   return zxv_null();
+}
+
+// Keep the session's idle path independent of the title and output sizes.
+bool terminal_engine_dirty(int id) {
+  Engine *engine = lookup(id);
+  return engine && engine->dirty_any;
+}
+
+bool terminal_engine_has_output(int id) {
+  Engine *engine = lookup(id);
+  return engine && engine->output_length;
 }
 
 zx_value terminal_engine_info(int id) {

@@ -61,7 +61,7 @@ bool terminal_spawn(Terminal *, const char *, const char *, const char *);
 void terminal_stop(Terminal *);
 void terminal_close(Terminal *);
 void terminal_pump(Terminal *);
-GByteArray *terminal_read(Terminal *);
+GByteArray *terminal_read(Terminal *, size_t limit);
 void terminal_resize(Terminal *, int rows, int columns);
 void terminal_screen_resize(Terminal *, int rows, int columns);
 void terminal_queue(Terminal *, const char *, size_t);

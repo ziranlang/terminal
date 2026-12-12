@@ -83,13 +83,14 @@ char *terminal_cwd(Terminal *term) {
   return g_strdup(term->cwd);
 }
 
-GByteArray *terminal_read(Terminal *term) {
+GByteArray *terminal_read(Terminal *term, size_t limit) {
   GByteArray *incoming = g_byte_array_new();
   flush_output(term);
   // Bound each turn so high-volume output does not starve input or other tabs.
-  for (int batch = 0; term->fd >= 0 && batch < 8; batch++) {
+  for (int batch = 0; term->fd >= 0 && incoming->len < limit && batch < 8; batch++) {
     char bytes[8192];
-    ssize_t length = read(term->fd, bytes, sizeof bytes);
+    size_t remaining = limit - incoming->len;
+    ssize_t length = read(term->fd, bytes, MIN(sizeof bytes, remaining));
     if (length > 0) {
       g_byte_array_append(incoming, (const guint8 *)bytes, length);
     } else if (length >= 0 || errno != EINTR) {

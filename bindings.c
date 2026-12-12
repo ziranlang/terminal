@@ -290,7 +290,12 @@ static ZxValue transport(ZxRuntime *r, const ZxValue *args, size_t count) {
   args = args[4].heap->items;
   switch (op) {
   case TERMINAL_IO_READ: {
-    GByteArray *bytes = terminal_read(term);
+    if (count > 1) {
+      zx_error("terminal read accepts one optional byte limit");
+    }
+    int limit = count ? exact_integer(args, count, 0, 1, TERMINAL_TRANSFER_LIMIT)
+                      : TERMINAL_TRANSFER_LIMIT;
+    GByteArray *bytes = terminal_read(term, (size_t)limit);
     ZxValue result = zx_object(r, NULL, NULL, 0);
     ZxValue payload = zx_array(r, NULL, 0);
     for (guint i = 0; i < bytes->len; i++) {

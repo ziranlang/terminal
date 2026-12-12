@@ -28,8 +28,8 @@ text is batched. A frame with no changes keeps its existing image handle.
 
 The browser does not open a replacement shell. A caller should show
 `capabilities().reason` before offering an unavailable local-session action.
-A provider failure throws; an exited/closed session returns `null` from
-`poll`. This distinguishes absent capability from an existing session's exit.
+A provider failure throws. A closed session returns `null` from `poll`.
+An exited session keeps its status and screen until the caller closes it.
 
 ## Display-free engine
 
@@ -118,7 +118,8 @@ backpressure and are retried by subsequent polls. Closing cancels queued I/O.
 
 `profile` sets font, colors, history, bold and cursor appearance. `frame`
 resizes the model and PTY to the measured cells and returns an image handle.
-Changed rows cross the drawing boundary together; the Linux painter retains
+The engine reuses short, unchanged drawing sequences when whole rows move.
+Changed rows cross the drawing boundary together. The Linux painter retains
 its surface and batches plain fixed-pitch text runs. Terminal palette colors
 are independent of system styling around the view.
 
@@ -149,11 +150,14 @@ read (0), write (1), resize (2), font metrics (3), changed-cell drawing (4)
 and clipboard read (5). Draw takes width, height and one drawing-command batch;
 measure also reports whether the active font is fixed-pitch. Unknown versions,
 fractional/unknown operation codes and malformed payloads throw.
-Read returns `{bytes,status,writable,pending}`. A write returns `false`
-when closed or the 8 MiB native queue cannot accept the complete batch;
-it never accepts a partial batch. PTY descriptors are nonblocking and
-close-on-exec. The ZX controller retains rejected bytes. Native code retains
-and reaps the child; ZX retains and frees its own engine/model.
+Read accepts `[]` for up to 65,536 bytes or `[limit]` for 1–65,536 bytes.
+It returns `{bytes,status,writable,pending}`. The controller starts at 256
+bytes and adjusts each session's budget between 64 and 4,096 based on feed
+time. Excess output stays in the PTY. Exit is reported after draining it.
+A write returns `false` when closed or when the 8 MiB native queue cannot
+accept the complete batch. It never accepts a partial batch. PTY descriptors
+are nonblocking and close-on-exec. The ZX controller retains rejected bytes.
+Native code reaps the child. ZX retains and frees its own engine and model.
 
 Configuration remains `$XDG_CONFIG_HOME/terminal/config` and session state
 `$XDG_STATE_HOME/terminal/session`, with the standard home-directory defaults.

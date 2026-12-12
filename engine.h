@@ -26,6 +26,8 @@ zx_value terminal_engine_colors(int id, unsigned foreground, unsigned background
                                 bool ambiguous);
 
 zx_value terminal_engine_link(int id, int row, int column);
+bool terminal_engine_dirty(int id);
+bool terminal_engine_has_output(int id);
 zx_value terminal_engine_info(int id);
 void terminal_engine_redraw(int id);
 

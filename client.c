@@ -74,11 +74,12 @@ static zx_value transport(zx_value pool, zx_value id, TerminalTransportOperation
 static bool flush(zx_value pool, zx_value id, zx_value entry) {
   zx_value pending = property(entry, "pending");
   if (!zxv_length(pending)) {
-    pending = terminal_engine_output(engine_id(entry));
+    int engine = engine_id(entry);
+    if (!terminal_engine_has_output(engine)) {
+      return true;
+    }
+    pending = terminal_engine_output(engine);
     field(entry, "pending", pending);
-  }
-  if (!zxv_length(pending)) {
-    return true;
   }
   zx_value sent = transport(pool, id, TERMINAL_IO_WRITE, &pending, 1);
   if (!zxv_truth(sent)) {
@@ -168,6 +169,8 @@ zx_value terminal_open_session(zx_value pool, zx_value shell, zx_value cwd,
   field(entry, "id", id);
   field(entry, "engine", zxv_number(engine));
   field(entry, "pending", zxv_array());
+  field(entry, "readLimit", zxv_number(256));
+  field(entry, "title", zxv_string(""));
   field(entry, "cellWidth", zxv_number(0));
   field(entry, "cellHeight", zxv_number(0));
   field(entry, "writable", zxv_boolean(1));
@@ -213,27 +216,48 @@ zx_value terminal_poll(zx_value pool, zx_value id) {
     return zxv_null();
   }
   flush(pool, id, entry);
-  zx_value read = transport(pool, id, TERMINAL_IO_READ, NULL, 0);
+  zx_value limit = property(entry, "readLimit");
+  zx_value read = transport(pool, id, TERMINAL_IO_READ, &limit, 1);
   if (zxv_equal(read, zxv_null())) {
     return read;
   }
   field(entry, "writable", property(read, "writable"));
-  if (!zxv_truth(terminal_engine_feed(engine_id(entry), property(read, "bytes")))) {
-    zxv_throw(zxv_string("Terminal engine could not consume PTY output"));
+  zx_value bytes = property(read, "bytes");
+  int length = (int)zxv_length(bytes);
+  int engine = engine_id(entry);
+  zx_value clipboard = zxv_null();
+  if (length) {
+    double start = zxv_now();
+    if (!zxv_truth(terminal_engine_feed(engine, bytes))) {
+      zxv_throw(zxv_string("Terminal engine could not consume PTY output"));
+    }
+    // Target one frame of work. Only grow on a full read, so idle polls and
+    // short echoes cannot train a slow session to request a large burst.
+    double elapsed = zxv_now() - start;
+    int budget = (int)zxv_as_number(limit);
+    if (elapsed > 20 && budget > 64) {
+      field(entry, "readLimit", zxv_number(budget / 2));
+    } else if (length == budget && elapsed >= 0 && elapsed < 6 && budget < 4096) {
+      field(entry, "readLimit", zxv_number(budget * 2));
+    }
+    flush(pool, id, entry);
+    zx_value info = terminal_engine_info(engine);
+    field(entry, "title", property(info, "title"));
+    field(entry, "clipboardRequested", property(info, "clipboardRequested"));
+    clipboard = terminal_engine_take_clipboard(engine);
   }
-  flush(pool, id, entry);
-  zx_value info = terminal_engine_info(engine_id(entry));
-  zx_value result = zxv_object();
-  field(result, "title", property(info, "title"));
-  field(result, "status", property(read, "status"));
-  field(result, "clipboard", terminal_engine_take_clipboard(engine_id(entry)));
-  if (zxv_truth(property(info, "clipboardRequested"))) {
+  if (zxv_truth(property(entry, "clipboardRequested"))) {
     zx_value text = transport(pool, id, TERMINAL_IO_CLIPBOARD, NULL, 0);
-    if (zxv_is_string(text)) {
-      zxv_truth(terminal_engine_reply_clipboard(engine_id(entry), terminal_utf8(text)));
+    if (zxv_is_string(text) &&
+        zxv_truth(terminal_engine_reply_clipboard(engine, terminal_utf8(text)))) {
+      field(entry, "clipboardRequested", zxv_boolean(0));
     }
     flush(pool, id, entry);
   }
+  zx_value result = zxv_object();
+  field(result, "title", property(entry, "title"));
+  field(result, "status", property(read, "status"));
+  field(result, "clipboard", clipboard);
   return result;
 }
 
@@ -300,13 +324,13 @@ zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value hei
   rows = rows < 1 ? 1 : rows > 512 ? 512 : rows;
   columns = columns < 1 ? 1 : columns > 1024 ? 1024 : columns;
   int engine = engine_id(entry);
-  zx_value info = terminal_engine_info(engine);
-  if (!zxv_truth(property(info, "dirty")) && !zxv_truth(property(entry, "redraw")) &&
+  if (!terminal_engine_dirty(engine) && !zxv_truth(property(entry, "redraw")) &&
       zxv_equal(width, property(entry, "width")) &&
       zxv_equal(height, property(entry, "height")) &&
       zxv_equal(blink, property(entry, "blink"))) {
     return property(entry, "image");
   }
+  zx_value info = terminal_engine_info(engine);
   if (rows != numeric(info, "rows") || columns != numeric(info, "columns")) {
     if (!zxv_truth(terminal_engine_resize(engine, rows, columns))) {
       return zxv_number(0);

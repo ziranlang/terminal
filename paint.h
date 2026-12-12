@@ -146,6 +146,19 @@ static void paint_cell(Engine *engine, const TerminalPaint *paint,
   }
 }
 
+/* Save short runs relative to the row, independently of the caller's mutable
+ * frame. The background is always restored at its new pixel position. */
+static void copy_commands(zx_value dest, zx_value source, size_t first, int dy) {
+  size_t count = (size_t)zxv_length(source);
+  for (size_t i = first; i < count; i++) {
+    zx_value command = zxv_get(source, zxv_number(i));
+    zx_value copy = zxv_method1(command, "slice", zxv_number(0));
+    double y = zxv_as_number(zxv_get(command, zxv_number(2)));
+    zxv_set(copy, zxv_number(2), zxv_number(y + dy));
+    zxv_set(dest, zxv_number(zxv_length(dest)), copy);
+  }
+}
+
 zx_value terminal_engine_paint(int id, zx_value options) {
   Engine *engine = lookup(id);
   int width = paint_number(options, "width", 1, 4096);
@@ -172,10 +185,6 @@ zx_value terminal_engine_paint(int id, zx_value options) {
     engine->dirty[engine->cursor.row] = true;
     engine->dirty_any = true;
   }
-  if (!full && !engine->dirty_any) {
-    engine->paint_blink = blink;
-    return zxv_null();
-  }
   TerminalPaint paint = {width,
                          height,
                          cw,
@@ -187,6 +196,14 @@ zx_value terminal_engine_paint(int id, zx_value options) {
                          blink,
                          zxv_truth(zxv_get(options, zxv_string("allowBold"))),
                          zxv_truth(zxv_get(options, zxv_string("monospace")))};
+  if (engine->paint_bold != paint.bold || engine->paint_monospace != paint.monospace ||
+      engine->paint_cw != cw || engine->paint_ch != ch) {
+    full = true;
+  }
+  if (!full && !engine->dirty_any) {
+    engine->paint_blink = blink;
+    return zxv_null();
+  }
   zx_value commands = zxv_array();
   if (full) {
     paint_command(commands, TERMINAL_PAINT_BACKGROUND, 0, 0, width, height, 0, 0, false,
@@ -205,6 +222,14 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       paint_command(commands, TERMINAL_PAINT_BACKGROUND, 0, 4 + row * ch, width, ch, 0,
                     0, false, zxv_null());
     }
+    bool reusable = !engine->offset && !engine->selected && !engine->selecting &&
+                    (!engine->cursor_visible || engine->cursor.row != row);
+    if (reusable && !full && zxv_is_array(engine->painted[row])) {
+      copy_commands(commands, engine->painted[row], 0, row * ch);
+      engine->dirty[row] = false;
+      continue;
+    }
+    size_t first = (size_t)zxv_length(commands);
     for (int col = 0; col < engine->columns; col++) {
       get_cell(engine, (Point){row - engine->offset, col}, &cells[col]);
     }
@@ -216,6 +241,11 @@ zx_value terminal_engine_paint(int id, zx_value options) {
         paint_cell(engine, &paint, &cells[col], row, col, commands);
         col++;
       }
+    }
+    engine->painted[row] = zxv_null();
+    if (reusable && zxv_length(commands) - first <= 16) {
+      engine->painted[row] = zxv_array();
+      copy_commands(engine->painted[row], commands, first, -row * ch);
     }
     engine->dirty[row] = false;
   }
@@ -229,6 +259,10 @@ zx_value terminal_engine_paint(int id, zx_value options) {
     paint_rect(commands, paint.selection_bg, width - 3, start, 3, thumb);
   }
   engine->paint_ready = true;
+  engine->paint_cw = cw;
+  engine->paint_ch = ch;
+  engine->paint_bold = paint.bold;
+  engine->paint_monospace = paint.monospace;
   engine->paint_width = width;
   engine->paint_height = height;
   engine->paint_rows = engine->rows;
