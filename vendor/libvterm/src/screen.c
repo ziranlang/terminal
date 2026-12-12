@@ -14,24 +14,9 @@
 /* State of the pen at some moment in time, also used in a cell */
 typedef struct
 {
-  /* After the bitfield */
-  VTermColor   fg, bg;
-
-  unsigned int bold      : 1;
-  unsigned int underline : 2;
-  unsigned int italic    : 1;
-  unsigned int blink     : 1;
-  unsigned int reverse   : 1;
-  unsigned int conceal   : 1;
-  unsigned int strike    : 1;
-  unsigned int font      : 4; /* 0 to 9 */
-  unsigned int small     : 1;
-  unsigned int baseline  : 2;
-
-  /* Extra state storage that isn't strictly pen-related */
+  VTermColor fg, bg;
+  VTermScreenCellAttrs attrs;
   unsigned int protected_cell : 1;
-  unsigned int dwl            : 1; /* on a DECDWL or DECDHL line */
-  unsigned int dhl            : 2; /* on a DECDHL line (1=top 2=bottom) */
 } ScreenPen;
 
 /* Internal representation of a screen cell */
@@ -90,16 +75,25 @@ static inline ScreenCell *getcell(const VTermScreen *screen, int row, int col)
   return screen->buffer + (screen->cols * row) + col;
 }
 
+/* Extend a prepared cell across a contiguous span. Each move reads only
+ * cells initialised by the preceding step. */
+static void repeat_cell(ScreenCell *first, size_t count)
+{
+  for(size_t filled = 1; filled < count; ) {
+    size_t batch = count - filled < filled ? count - filled : filled;
+    memmove(first + filled, first, batch * sizeof(*first));
+    filled += batch;
+  }
+}
+
 static ScreenCell *alloc_buffer(VTermScreen *screen, int rows, int cols)
 {
-  ScreenCell *new_buffer = vterm_allocator_malloc(screen->vt, sizeof(ScreenCell) * rows * cols);
-
-  for(int row = 0; row < rows; row++) {
-    for(int col = 0; col < cols; col++) {
-      clearcell(screen, &new_buffer[row * cols + col]);
-    }
+  size_t count = (size_t)rows * cols;
+  ScreenCell *new_buffer = vterm_allocator_malloc(screen->vt, sizeof(ScreenCell) * count);
+  if(new_buffer && count) {
+    clearcell(screen, new_buffer);
+    repeat_cell(new_buffer, count);
   }
-
   return new_buffer;
 }
 
@@ -212,19 +206,51 @@ static int putglyph(VTermGlyphInfo *info, VTermPos pos, void *user)
   }
 
   cell->pen.protected_cell = info->protected_cell;
-  cell->pen.dwl            = info->dwl;
-  cell->pen.dhl            = info->dhl;
+  cell->pen.attrs.dwl      = info->dwl;
+  cell->pen.attrs.dhl      = info->dhl;
 
   damagerect(screen, rect);
 
   return 1;
 }
 
+/* Screen and history share attribute storage. A full row needs only
+ * one bounds check, with no temporary position record per column. */
+static void export_cell(const VTermScreen *screen, const ScreenCell *intcell,
+                        int col, VTermScreenCell *cell)
+{
+  for(int i = 0; i < VTERM_MAX_CHARS_PER_CELL; i++) {
+    cell->chars[i] = intcell->chars[i];
+    if(!intcell->chars[i])
+      break;
+  }
+
+  cell->attrs = intcell->pen.attrs;
+  if(screen->global_reverse)
+    cell->attrs.reverse ^= 1;
+
+  cell->fg = intcell->pen.fg;
+  cell->bg = intcell->pen.bg;
+  cell->hyperlink = intcell->hyperlink;
+  if(intcell->chars[0] == (uint32_t)-1) {
+    const ScreenCell *head = col ? intcell - 1 : NULL;
+    if(!head || !head->chars[0] || head->chars[0] == (uint32_t)-1 || head->hyperlink != cell->hyperlink)
+      cell->hyperlink = 0;
+  }
+
+  if(col < (screen->cols - 1) && intcell[1].chars[0] == (uint32_t)-1)
+    cell->width = 2;
+  else
+    cell->width = 1;
+}
+
 static void sb_pushline_from_row(VTermScreen *screen, int row)
 {
-  VTermPos pos = { .row = row };
-  for(pos.col = 0; pos.col < screen->cols; pos.col++)
-    vterm_screen_get_cell(screen, pos, screen->sb_buffer + pos.col);
+  const ScreenCell *line = getcell(screen, row, 0);
+  if(!line)
+    return;
+  for(int col = 0; col < screen->cols; col++)
+    export_cell(screen, line + col, col, screen->sb_buffer + col);
 
   (screen->callbacks->sb_pushline)(screen->cols, screen->sb_buffer, screen->cbdata);
 }
@@ -243,6 +269,14 @@ static int moverect_internal(VTermRect dest, VTermRect src, void *user)
 
   int cols = src.end_col - src.start_col;
   int downward = src.start_row - dest.start_row;
+
+  /* Whole rows are adjacent and one memmove handles overlap in either
+   * direction. Partial-width regions still have a stride between rows. */
+  if(cols == screen->cols && dest.end_row > dest.start_row) {
+    memmove(getcell(screen, dest.start_row, 0), getcell(screen, src.start_row, 0),
+            (size_t)(dest.end_row - dest.start_row) * cols * sizeof(ScreenCell));
+    return 1;
+  }
 
   int init_row, test_row, inc_row;
   if(downward < 0) {
@@ -289,21 +323,22 @@ static int erase_internal(VTermRect rect, int selective, void *user)
   for(int row = rect.start_row; row < screen->state->rows && row < rect.end_row; row++) {
     const VTermLineInfo *info = vterm_state_get_lineinfo(screen->state, row);
 
+    ScreenPen blank = { .fg = screen->pen.fg, .bg = screen->pen.bg };
+    blank.attrs.dwl = info->doublewidth;
+    blank.attrs.dhl = info->doubleheight;
+
     for(int col = rect.start_col; col < rect.end_col; col++) {
       ScreenCell *cell = getcell(screen, row, col);
-
       if(selective && cell->pen.protected_cell)
         continue;
 
       cell->chars[0] = 0;
       cell->hyperlink = 0;
-      cell->pen = (ScreenPen){
-        /* Only copy .fg and .bg; leave things like rv in reset state */
-        .fg = screen->pen.fg,
-        .bg = screen->pen.bg,
-      };
-      cell->pen.dwl = info->doublewidth;
-      cell->pen.dhl = info->doubleheight;
+      cell->pen = blank;
+      if(!selective) {
+        repeat_cell(cell, rect.end_col - col);
+        break;
+      }
     }
   }
 
@@ -425,28 +460,28 @@ static int setpenattr(VTermAttr attr, VTermValue *val, void *user)
 
   switch(attr) {
   case VTERM_ATTR_BOLD:
-    screen->pen.bold = val->boolean;
+    screen->pen.attrs.bold = val->boolean;
     return 1;
   case VTERM_ATTR_UNDERLINE:
-    screen->pen.underline = val->number;
+    screen->pen.attrs.underline = val->number;
     return 1;
   case VTERM_ATTR_ITALIC:
-    screen->pen.italic = val->boolean;
+    screen->pen.attrs.italic = val->boolean;
     return 1;
   case VTERM_ATTR_BLINK:
-    screen->pen.blink = val->boolean;
+    screen->pen.attrs.blink = val->boolean;
     return 1;
   case VTERM_ATTR_REVERSE:
-    screen->pen.reverse = val->boolean;
+    screen->pen.attrs.reverse = val->boolean;
     return 1;
   case VTERM_ATTR_CONCEAL:
-    screen->pen.conceal = val->boolean;
+    screen->pen.attrs.conceal = val->boolean;
     return 1;
   case VTERM_ATTR_STRIKE:
-    screen->pen.strike = val->boolean;
+    screen->pen.attrs.strike = val->boolean;
     return 1;
   case VTERM_ATTR_FONT:
-    screen->pen.font = val->number;
+    screen->pen.attrs.font = val->number;
     return 1;
   case VTERM_ATTR_FOREGROUND:
     screen->pen.fg = val->color;
@@ -455,10 +490,10 @@ static int setpenattr(VTermAttr attr, VTermValue *val, void *user)
     screen->pen.bg = val->color;
     return 1;
   case VTERM_ATTR_SMALL:
-    screen->pen.small = val->boolean;
+    screen->pen.attrs.small = val->boolean;
     return 1;
   case VTERM_ATTR_BASELINE:
-    screen->pen.baseline = val->number;
+    screen->pen.attrs.baseline = val->number;
     return 1;
 
   case VTERM_N_ATTRS:
@@ -707,16 +742,16 @@ static void resize_buffer(VTermScreen *screen, int bufidx, int new_rows, int new
             break;
         }
 
-        dst->pen.bold      = src->attrs.bold;
-        dst->pen.underline = src->attrs.underline;
-        dst->pen.italic    = src->attrs.italic;
-        dst->pen.blink     = src->attrs.blink;
-        dst->pen.reverse   = src->attrs.reverse ^ screen->global_reverse;
-        dst->pen.conceal   = src->attrs.conceal;
-        dst->pen.strike    = src->attrs.strike;
-        dst->pen.font      = src->attrs.font;
-        dst->pen.small     = src->attrs.small;
-        dst->pen.baseline  = src->attrs.baseline;
+        dst->pen.attrs.bold      = src->attrs.bold;
+        dst->pen.attrs.underline = src->attrs.underline;
+        dst->pen.attrs.italic    = src->attrs.italic;
+        dst->pen.attrs.blink     = src->attrs.blink;
+        dst->pen.attrs.reverse   = src->attrs.reverse ^ screen->global_reverse;
+        dst->pen.attrs.conceal   = src->attrs.conceal;
+        dst->pen.attrs.strike    = src->attrs.strike;
+        dst->pen.attrs.font      = src->attrs.font;
+        dst->pen.attrs.small     = src->attrs.small;
+        dst->pen.attrs.baseline  = src->attrs.baseline;
 
         dst->pen.fg = src->fg;
         dst->pen.bg = src->bg;
@@ -823,8 +858,8 @@ static int setlineinfo(int row, const VTermLineInfo *newinfo, const VTermLineInf
      newinfo->doubleheight != oldinfo->doubleheight) {
     for(int col = 0; col < screen->cols; col++) {
       ScreenCell *cell = getcell(screen, row, col);
-      cell->pen.dwl = newinfo->doublewidth;
-      cell->pen.dhl = newinfo->doubleheight;
+      cell->pen.attrs.dwl = newinfo->doublewidth;
+      cell->pen.attrs.dhl = newinfo->doubleheight;
     }
 
     VTermRect rect = {
@@ -868,6 +903,46 @@ static VTermStateCallbacks state_cbs = {
   .setlineinfo = &setlineinfo,
   .sb_clear    = &sb_clear,
 };
+
+/* A row damage consumer sees one rectangle for a consecutive run. Write
+ * its common pen once, and leave the last glyph to the state machine so
+ * split combining sequences and right-margin handling stay identical. */
+INTERNAL int vterm_screen_put_ascii(VTermState *state, const uint32_t *text, int count)
+{
+  if(state->callbacks != &state_cbs)
+    return 0;
+
+  VTermScreen *screen = state->cbdata;
+  int row = state->pos.row;
+  int col = state->pos.col;
+  if(screen->damage_merge != VTERM_DAMAGE_ROW ||
+     (screen->damaged.start_row != -1 && screen->damaged.start_row != row))
+    return 0;
+
+  for(int i = 0; i < count; i++)
+    if(text[i] < 0x20 || text[i] > 0x7e)
+      return 0;
+
+  ScreenCell *first = getcell(screen, row, col);
+  if(!first || count > screen->cols - col)
+    return 0;
+
+  int length = count - 1;
+  first->chars[1] = 0;
+  first->pen = screen->pen;
+  first->pen.protected_cell = state->protected_cell;
+  first->pen.attrs.dwl = state->lineinfo[row].doublewidth;
+  first->pen.attrs.dhl = state->lineinfo[row].doubleheight;
+  first->hyperlink = state->hyperlink.current;
+  repeat_cell(first, length);
+  for(int i = 0; i < length; i++)
+    first[i].chars[0] = text[i];
+
+  if(first[length].chars[0] == (uint32_t)-1)
+    clearcell(screen, first + length);
+  damagerect(screen, (VTermRect){ row, row + 1, col, col + length });
+  return length;
+}
 
 static VTermScreen *screen_new(VTerm *vt)
 {
@@ -993,41 +1068,7 @@ int vterm_screen_get_cell(const VTermScreen *screen, VTermPos pos, VTermScreenCe
   if(!intcell)
     return 0;
 
-  for(int i = 0; i < VTERM_MAX_CHARS_PER_CELL; i++) {
-    cell->chars[i] = intcell->chars[i];
-    if(!intcell->chars[i])
-      break;
-  }
-
-  cell->attrs.bold      = intcell->pen.bold;
-  cell->attrs.underline = intcell->pen.underline;
-  cell->attrs.italic    = intcell->pen.italic;
-  cell->attrs.blink     = intcell->pen.blink;
-  cell->attrs.reverse   = intcell->pen.reverse ^ screen->global_reverse;
-  cell->attrs.conceal   = intcell->pen.conceal;
-  cell->attrs.strike    = intcell->pen.strike;
-  cell->attrs.font      = intcell->pen.font;
-  cell->attrs.small     = intcell->pen.small;
-  cell->attrs.baseline  = intcell->pen.baseline;
-
-  cell->attrs.dwl = intcell->pen.dwl;
-  cell->attrs.dhl = intcell->pen.dhl;
-
-  cell->fg = intcell->pen.fg;
-  cell->bg = intcell->pen.bg;
-  cell->hyperlink = intcell->hyperlink;
-  if(intcell->chars[0] == (uint32_t)-1) {
-    ScreenCell *head = getcell(screen, pos.row, pos.col - 1);
-    if(!head || !head->chars[0] || head->chars[0] == (uint32_t)-1 || head->hyperlink != cell->hyperlink)
-      cell->hyperlink = 0;
-  }
-
-  if(pos.col < (screen->cols - 1) &&
-     getcell(screen, pos.row, pos.col + 1)->chars[0] == (uint32_t)-1)
-    cell->width = 2;
-  else
-    cell->width = 1;
-
+  export_cell(screen, intcell, pos.col, cell);
   return 1;
 }
 
@@ -1121,29 +1162,29 @@ void vterm_screen_set_damage_merge(VTermScreen *screen, VTermDamageSize size)
 
 static int attrs_differ(VTermAttrMask attrs, ScreenCell *a, ScreenCell *b)
 {
-  if((attrs & VTERM_ATTR_BOLD_MASK)       && (a->pen.bold != b->pen.bold))
+  if((attrs & VTERM_ATTR_BOLD_MASK)       && (a->pen.attrs.bold != b->pen.attrs.bold))
     return 1;
-  if((attrs & VTERM_ATTR_UNDERLINE_MASK)  && (a->pen.underline != b->pen.underline))
+  if((attrs & VTERM_ATTR_UNDERLINE_MASK)  && (a->pen.attrs.underline != b->pen.attrs.underline))
     return 1;
-  if((attrs & VTERM_ATTR_ITALIC_MASK)     && (a->pen.italic != b->pen.italic))
+  if((attrs & VTERM_ATTR_ITALIC_MASK)     && (a->pen.attrs.italic != b->pen.attrs.italic))
     return 1;
-  if((attrs & VTERM_ATTR_BLINK_MASK)      && (a->pen.blink != b->pen.blink))
+  if((attrs & VTERM_ATTR_BLINK_MASK)      && (a->pen.attrs.blink != b->pen.attrs.blink))
     return 1;
-  if((attrs & VTERM_ATTR_REVERSE_MASK)    && (a->pen.reverse != b->pen.reverse))
+  if((attrs & VTERM_ATTR_REVERSE_MASK)    && (a->pen.attrs.reverse != b->pen.attrs.reverse))
     return 1;
-  if((attrs & VTERM_ATTR_CONCEAL_MASK)    && (a->pen.conceal != b->pen.conceal))
+  if((attrs & VTERM_ATTR_CONCEAL_MASK)    && (a->pen.attrs.conceal != b->pen.attrs.conceal))
     return 1;
-  if((attrs & VTERM_ATTR_STRIKE_MASK)     && (a->pen.strike != b->pen.strike))
+  if((attrs & VTERM_ATTR_STRIKE_MASK)     && (a->pen.attrs.strike != b->pen.attrs.strike))
     return 1;
-  if((attrs & VTERM_ATTR_FONT_MASK)       && (a->pen.font != b->pen.font))
+  if((attrs & VTERM_ATTR_FONT_MASK)       && (a->pen.attrs.font != b->pen.attrs.font))
     return 1;
   if((attrs & VTERM_ATTR_FOREGROUND_MASK) && !vterm_color_is_equal(&a->pen.fg, &b->pen.fg))
     return 1;
   if((attrs & VTERM_ATTR_BACKGROUND_MASK) && !vterm_color_is_equal(&a->pen.bg, &b->pen.bg))
     return 1;
-  if((attrs & VTERM_ATTR_SMALL_MASK)    && (a->pen.small != b->pen.small))
+  if((attrs & VTERM_ATTR_SMALL_MASK)    && (a->pen.attrs.small != b->pen.attrs.small))
     return 1;
-  if((attrs & VTERM_ATTR_BASELINE_MASK)    && (a->pen.baseline != b->pen.baseline))
+  if((attrs & VTERM_ATTR_BASELINE_MASK)    && (a->pen.attrs.baseline != b->pen.attrs.baseline))
     return 1;
 
   return 0;

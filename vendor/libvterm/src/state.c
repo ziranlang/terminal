@@ -304,6 +304,12 @@ static int on_text(const char bytes[], size_t len, void *user)
 
   int i = 0;
 
+  if(npoints >= 4 && !state->mode.insert && !state->at_phantom &&
+     npoints <= THISROWWIDTH(state) - state->pos.col) {
+    i = vterm_screen_put_ascii(state, codepoints, npoints);
+    state->pos.col += i;
+  }
+
   /* This is a combining char. that needs to be merged with the previous
    * glyph output */
   if(vterm_unicode_is_combining(codepoints[i])) {

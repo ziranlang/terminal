@@ -301,6 +301,7 @@ enum {
 void vterm_state_push_output_sprintf_CSI(VTermState *vts, const char *format, ...);
 
 void vterm_screen_free(VTermScreen *screen);
+int vterm_screen_put_ascii(VTermState *state, const uint32_t *text, int count);
 
 VTermEncoding *vterm_lookup_encoding(VTermEncodingType type, char designation);
 
