@@ -33,7 +33,9 @@ typedef struct {
   VTermPos cursor;
   bool alternate, cursor_visible, cursor_blink, failed;
   int cursor_shape, mouse_mode, pushed_rows;
-  bool continuation[ROW_LIMIT], resizing, selected, selecting;
+  // A separate row cache lets full-screen scroll updates use one bulk copy.
+  VTermLineInfo *lines;
+  bool resizing, selected, selecting;
   Point anchor, caret;
   unsigned int dirty[ROW_LIMIT];
   bool dirty_any;
@@ -86,9 +88,7 @@ static void remember_lines(Engine *engine, int start, int end) {
     return;
   }
   const VTermLineInfo *lines = vterm_state_get_lineinfo(engine->state, start);
-  for (int row = start; row < end; row++) {
-    engine->continuation[row] = lines[row - start].continuation;
-  }
+  memcpy(engine->lines + start, lines, (size_t)(end - start) * sizeof *lines);
 }
 
 static void mark_rows(Engine *engine, VTermRect rect, bool invalidate) {
@@ -295,8 +295,8 @@ static int push_line(int columns, const VTermScreenCell *cells, void *user) {
     }
   }
   int at = (engine->history_start + engine->history_count) % engine->history_capacity;
-  bool wrapped =
-      engine->pushed_rows < engine->rows && engine->continuation[engine->pushed_rows];
+  bool wrapped = engine->pushed_rows < engine->rows &&
+                 engine->lines[engine->pushed_rows].continuation;
   engine->pushed_rows++;
   engine->history[at] = (HistoryRow){copy, columns, wrapped};
   engine->history_count++;
@@ -425,6 +425,11 @@ int terminal_engine_create(int rows, int columns, int history) {
   if (!engine) {
     return 0;
   }
+  engine->lines = calloc((size_t)rows, sizeof *engine->lines);
+  if (!engine->lines) {
+    free(engine);
+    return 0;
+  }
   engine->rows = rows;
   engine->columns = columns;
   engine->history_limit = history < 0 ? INT_MAX - ROW_LIMIT : history;
@@ -457,6 +462,7 @@ void terminal_engine_close(int id) {
     vterm_free(engine->vt);
     clear_history(engine);
     free(engine->history);
+    free(engine->lines);
     free(engine->output);
     free(engine->clipboard);
     for (int link = 0; link < engine->link_count; link++) {
@@ -512,9 +518,20 @@ zx_value terminal_engine_resize(int id, int rows, int columns) {
   if (rows == engine->rows && columns == engine->columns) {
     return zxv_boolean(!engine->failed);
   }
+  VTermLineInfo *lines = engine->lines;
+  if (rows != engine->rows) {
+    lines = calloc((size_t)rows, sizeof *lines);
+    if (!lines) {
+      return zxv_boolean(false);
+    }
+  }
   engine->resizing = true;
   engine->selected = engine->selecting = false;
   vterm_set_size(engine->vt, rows, columns);
+  if (lines != engine->lines) {
+    free(engine->lines);
+    engine->lines = lines;
+  }
   engine->rows = rows;
   engine->columns = columns;
   engine->pushed_rows = 0;
