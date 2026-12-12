@@ -4,6 +4,7 @@
 #include <glib.h>
 #include <sys/types.h>
 #include "vterm.h"
+#include "zx/runtime.h"
 
 #define TERMINAL_MAX_ROWS 512
 
@@ -75,7 +76,8 @@ char *terminal_selection(Terminal *);
 bool terminal_find(Terminal *, const char *query, int direction);
 void terminal_colors(Terminal *);
 cairo_surface_t *terminal_load_backdrop(const char *path);
-bool terminal_draw(Terminal *, cairo_surface_t *backdrop, int opacity);
+bool terminal_draw(Terminal *, cairo_surface_t *backdrop, int opacity, ZxRuntime *,
+                   ZxValue commands);
 void terminal_measure(Terminal *);
 char *terminal_font(const char *name);
 

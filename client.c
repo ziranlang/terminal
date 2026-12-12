@@ -124,6 +124,13 @@ zx_value terminal_request_backdrop(zx_value path) {
 void terminal_set_backdrop(zx_value pool, zx_value image, zx_value opacity) {
   zx_value args[] = {host_pool(pool), image, opacity};
   request(TERMINAL_SET_BACKDROP, args, 3);
+  zx_value sessions = property(pool, "sessions");
+  for (size_t i = 0; i < zxv_length(sessions); i++) {
+    zx_value entry = zxv_get(sessions, zxv_number(i));
+    if (!zxv_equal(entry, zxv_null())) {
+      field(entry, "redraw", zxv_boolean(1));
+    }
+  }
 }
 
 zx_value terminal_read_config(void) {
@@ -267,6 +274,17 @@ zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
   zx_value metrics = transport(pool, id, TERMINAL_IO_MEASURE, NULL, 0);
   field(entry, "cellWidth", zxv_get(metrics, zxv_number(0)));
   field(entry, "cellHeight", zxv_get(metrics, zxv_number(1)));
+  zx_value paint = zxv_object();
+  const char *names[] = {"cursor", "selectionForeground", "selectionBackground",
+                         "cursorShape", "allowBold"};
+  for (int i = 0; i < 5; i++) {
+    field(paint, names[i], property(settings, names[i]));
+  }
+  field(paint, "cellWidth", zxv_get(metrics, zxv_number(0)));
+  field(paint, "cellHeight", zxv_get(metrics, zxv_number(1)));
+  field(paint, "monospace", zxv_get(metrics, zxv_number(2)));
+  field(entry, "paint", paint);
+  field(entry, "redraw", zxv_boolean(1));
   return zxv_boolean(1);
 }
 
@@ -283,18 +301,40 @@ zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value hei
   columns = columns < 1 ? 1 : columns > 1024 ? 1024 : columns;
   int engine = engine_id(entry);
   zx_value info = terminal_engine_info(engine);
+  if (!zxv_truth(property(info, "dirty")) && !zxv_truth(property(entry, "redraw")) &&
+      zxv_equal(width, property(entry, "width")) &&
+      zxv_equal(height, property(entry, "height")) &&
+      zxv_equal(blink, property(entry, "blink"))) {
+    return property(entry, "image");
+  }
   if (rows != numeric(info, "rows") || columns != numeric(info, "columns")) {
     if (!zxv_truth(terminal_engine_resize(engine, rows, columns))) {
       return zxv_number(0);
     }
     zx_value dimensions[] = {zxv_number(rows), zxv_number(columns)};
     transport(pool, id, TERMINAL_IO_RESIZE, dimensions, 2);
-    info = terminal_engine_info(engine);
   }
-  zx_value view =
-      zxv_truth(property(info, "dirty")) ? terminal_engine_changes(engine) : zxv_null();
-  zx_value values[] = {width, height, blink, view};
-  return transport(pool, id, TERMINAL_IO_DRAW, values, 4);
+  zx_value paint = property(entry, "paint");
+  field(paint, "width", width);
+  field(paint, "height", height);
+  field(paint, "blink", blink);
+  field(paint, "full", property(entry, "redraw"));
+  zx_value commands = terminal_engine_paint(engine, paint);
+  field(entry, "width", width);
+  field(entry, "height", height);
+  field(entry, "blink", blink);
+  if (zxv_equal(commands, zxv_null())) {
+    if (zxv_truth(property(terminal_engine_info(engine), "failed"))) {
+      zxv_throw(zxv_string("Terminal engine could not prepare a drawing frame"));
+    }
+    zx_value image = property(entry, "image");
+    return zxv_is_number(image) ? image : zxv_number(0);
+  }
+  zx_value values[] = {width, height, commands};
+  zx_value image = transport(pool, id, TERMINAL_IO_DRAW, values, 3);
+  field(entry, "redraw", zxv_boolean(0));
+  field(entry, "image", image);
+  return image;
 }
 
 zx_value terminal_image(double handle) {

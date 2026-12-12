@@ -10,6 +10,7 @@ zx_value terminal_engine_feed(int id, zx_value bytes);
 zx_value terminal_engine_resize(int id, int rows, int columns);
 zx_value terminal_engine_snapshot(int id);
 zx_value terminal_engine_changes(int id);
+zx_value terminal_engine_paint(int id, zx_value options);
 zx_value terminal_engine_output(int id);
 zx_value terminal_engine_key(int id, zx_value name, int modifiers);
 zx_value terminal_engine_paste(int id, zx_value bytes);

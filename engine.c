@@ -35,7 +35,7 @@ typedef struct {
   int cursor_shape, mouse_mode, pushed_rows;
   bool continuation[ROW_LIMIT], resizing, selected, selecting;
   Point anchor, caret;
-  bool dirty[ROW_LIMIT];
+  bool dirty[ROW_LIMIT], dirty_any;
   char title[512];
   size_t title_length;
   char *links[128];
@@ -46,6 +46,8 @@ typedef struct {
   size_t clipboard_length;
   bool clipboard_pending;
   VTermSelectionMask clipboard_query;
+  int paint_width, paint_height, paint_rows, paint_columns, paint_offset, paint_history;
+  bool paint_ready, paint_blink;
 } Engine;
 
 static Engine *engines[ENGINE_LIMIT];
@@ -61,6 +63,7 @@ static Engine *lookup(int id) {
 }
 
 static void all_dirty(Engine *engine) {
+  engine->dirty_any = true;
   for (int row = 0; row < engine->rows; row++) {
     engine->dirty[row] = true;
   }
@@ -85,6 +88,7 @@ static int damage(VTermRect rect, void *user) {
        row < rect.end_row + engine->offset && row < engine->rows; row++) {
     if (row >= 0) {
       engine->dirty[row] = true;
+      engine->dirty_any = true;
     }
   }
   return 1;
@@ -581,6 +585,7 @@ static zx_value snapshot(int id, bool changes) {
   }
   field(result, "lines", lines);
   field(result, "dirtyRows", dirty);
+  engine->dirty_any = false;
   return result;
 }
 
@@ -1136,11 +1141,7 @@ zx_value terminal_engine_info(int id) {
   field(info, "offset", zxv_number(engine->offset));
   field(info, "failed", zxv_boolean(engine->failed));
   field(info, "pending", zxv_number(engine->output_length));
-  bool dirty = false;
-  for (int row = 0; row < engine->rows; row++) {
-    dirty |= engine->dirty[row];
-  }
-  field(info, "dirty", zxv_boolean(dirty));
+  field(info, "dirty", zxv_boolean(engine->dirty_any));
   return info;
 }
 
@@ -1169,6 +1170,8 @@ zx_value terminal_engine_raw(int id, zx_value bytes) {
   free(buffer);
   return zxv_boolean(!engine->failed);
 }
+
+#include "paint.h"
 
 zx_value terminal_utf8(zx_value text) {
   if (!zxv_is_string(text)) {

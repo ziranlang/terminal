@@ -11,6 +11,13 @@ storage, configuration files and clipboard access. VT emulation never runs
 in that provider. `view` exports the typed `TerminalView` TSX component.
 Kryon Terminal is the application consumer.
 
+Presentation also runs in ZX: `paint` resolves cell colors, selection, cursor
+shape/blink, glyph runs, scrollbars and damaged pixel clips. The Linux host
+executes those drawing commands using the shared desktop surface, shaped-text
+and RGBA image helpers in `platform/x11/surface.h`, also used by Raster.
+Complex cells retain individual clips and Pango shaping; plain fixed-pitch
+text is batched. A frame with no changes keeps its existing image handle.
+
 | Entry / operation | Native Linux | Browser |
 | --- | --- | --- |
 | `engine`: replay, screen, history, Find, input/reply encoding | Yes, display-free | Yes, identical ZX |
@@ -62,6 +69,17 @@ transparency policy. `attributes` packs bold at bit 0, underline at 1–2,
 italic at 3, blink at 4, reverse at 5, conceal at 6, strike at 7, font at
 8–11, double width at 12, double height at 13–14, small at 15 and baseline
 at 16–17. `hyperlink` contains the OSC 8 URI or `null`.
+
+`paint(id, options)` is a display-free alternative consumer of that damage.
+`PaintOptions` supplies canvas and cell dimensions, selection/cursor colors,
+default cursor shape, bold/fixed-pitch font flags and the current blink phase.
+Set `full` when changing font metrics, palette or backdrop. It returns `null`
+when unchanged or invalid, otherwise a batch of `PaintCommand` arrays. Each
+starts with operation, x, y, width and height: operation 0 restores the
+configured background in the clip; 1 adds RGB for a fill; 2 adds RGB, numeric
+font weight, italic boolean and Unicode text. Canvas edges are 1–4,096 pixels.
+Use one of `snapshot`, `changes` or `paint` per engine. The session controller
+owns that consumption for a `TerminalView`.
 
 `select(id,row,column,mode)` uses mode 0 to start a drag, 1 to extend, 2 to
 finish, 3 to select all, 4 to clear, 6 for a Unicode word and 7 for a logical
@@ -126,9 +144,11 @@ input should resume.
 
 The value service is `terminal`. Existing command IDs 0–8 and session
 identifiers are preserved. Transport command 9 carries
-`[9,pool,id,version,operation,args]`; version is 1. Operations are bounded
+`[9,pool,id,version,operation,args]`; version is 2. Operations are bounded
 read (0), write (1), resize (2), font metrics (3), changed-cell drawing (4)
-and clipboard read (5). Unknown versions or malformed payloads throw.
+and clipboard read (5). Draw takes width, height and one drawing-command batch;
+measure also reports whether the active font is fixed-pitch. Unknown versions,
+fractional/unknown operation codes and malformed payloads throw.
 Read returns `{bytes,status,writable,pending}`. A write returns `false`
 when closed or the 8 MiB native queue cannot accept the complete batch;
 it never accepts a partial batch. PTY descriptors are nonblocking and

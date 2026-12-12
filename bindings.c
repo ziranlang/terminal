@@ -104,6 +104,15 @@ static int number(const ZxValue *args, size_t count, size_t index, int low, int 
   return isfinite(value) ? (int)CLAMP(value, low, high) : low;
 }
 
+static int exact_integer(const ZxValue *args, size_t count, size_t index, int low,
+                         int high) {
+  double value = zx_check_number(args, count, index, "terminal protocol integer");
+  if (!(value >= low && value <= high) || floor(value) != value) {
+    zx_error("invalid terminal protocol integer");
+  }
+  return (int)value;
+}
+
 static Terminal *get_session(Pool *pool, int id, guint *index) {
   for (guint i = 0; i < pool->sessions->len; i++) {
     Terminal *term = g_ptr_array_index(pool->sessions, i);
@@ -211,26 +220,16 @@ static ZxValue profile(ZxRuntime *r, Terminal *term, const ZxValue *args,
   return zx_boolean(true);
 }
 
-static ZxValue frame(Pool *pool, Terminal *term, const ZxValue *args, size_t count) {
+static ZxValue frame(ZxRuntime *r, Pool *pool, Terminal *term, const ZxValue *args,
+                     size_t count) {
   if (!term->font) {
     return zx_number(0);
   }
   int width = number(args, count, 0, 1, 4096);
   int height = number(args, count, 1, 1, 4096);
-  bool blink = count > 2 && zx_truth(args[2]);
-  if (blink != term->blink_on) {
-    term->blink_on = blink;
-    if (term->cursor_blink && term->cursor_visible && !term->offset) {
-      term->dirty = true;
-      term->dirty_rows[term->cursor.row] = true;
-    }
-  }
-  if (width != term->width || height != term->height) {
-    term->width = width;
-    term->height = height;
-    term->dirty = term->full_dirty = true;
-  }
-  if (term->dirty && terminal_draw(term, pool->backdrop, pool->opacity)) {
+  term->width = width;
+  term->height = height;
+  if (terminal_draw(term, pool->backdrop, pool->opacity, r, args[2])) {
     if (pool->next_image >= ZX_IMAGE_SPAN - 1) {
       pool->next_image = 0;
     }
@@ -247,8 +246,8 @@ static ZxValue text_value(ZxRuntime *r, char *text) {
 
 static ZxValue session(ZxRuntime *r, const ZxValue *args, size_t count) {
   Pool *pool = get_pool(args, count);
-  int id = number(args, count, 1, 0, G_MAXINT);
-  int op = number(args, count, 2, TERMINAL_CLOSE, TERMINAL_LINK_AT);
+  int id = exact_integer(args, count, 1, 0, G_MAXINT);
+  int op = exact_integer(args, count, 2, TERMINAL_CLOSE, TERMINAL_LINK_AT);
   guint index;
   Terminal *term = get_session(pool, id, &index);
   if (!term) {
@@ -272,26 +271,16 @@ static ZxValue session(ZxRuntime *r, const ZxValue *args, size_t count) {
   }
 }
 
-static ZxValue property(ZxRuntime *r, ZxValue object, const char *name) {
-  return zx_get(r, object, zx_utf8(r, name));
-}
-
-static int integer_property(ZxRuntime *r, ZxValue object, const char *name, int low,
-                            int high) {
-  ZxValue value = property(r, object, name);
-  return number(&value, 1, 0, low, high);
-}
-
 __attribute__((weak)) const char *platform_clipboard_read_sync(void);
 
 static ZxValue transport(ZxRuntime *r, const ZxValue *args, size_t count) {
   Pool *pool = get_pool(args, count);
-  int id = number(args, count, 1, 0, G_MAXINT);
+  int id = exact_integer(args, count, 1, 0, G_MAXINT);
   if (count != 5 || args[2].type != ZX_NUMBER ||
       args[2].number != TERMINAL_TRANSPORT_VERSION || args[4].type != ZX_ARRAY) {
     zx_error("unsupported terminal transport version or payload");
   }
-  int op = number(args, count, 3, TERMINAL_IO_READ, TERMINAL_IO_CLIPBOARD);
+  int op = exact_integer(args, count, 3, TERMINAL_IO_READ, TERMINAL_IO_CLIPBOARD);
   guint index;
   Terminal *term = get_session(pool, id, &index);
   if (!term) {
@@ -347,88 +336,14 @@ static ZxValue transport(ZxRuntime *r, const ZxValue *args, size_t count) {
     ZxValue result = zx_array(r, NULL, 0);
     zx_set(r, result, zx_number(0), zx_number(term->cell_width));
     zx_set(r, result, zx_number(1), zx_number(term->cell_height));
+    zx_set(r, result, zx_number(2), zx_boolean(term->monospace));
     return result;
   }
   case TERMINAL_IO_DRAW: {
-    if (count != 4) {
-      zx_error("terminal draw requires dimensions, blink and a snapshot");
+    if (count != 3 || args[2].type != ZX_ARRAY) {
+      zx_error("terminal draw requires dimensions and drawing commands");
     }
-    ZxValue view = args[3];
-    if (view.type != ZX_NULL) {
-      int rows = integer_property(r, view, "rows", 1, TERMINAL_MAX_ROWS);
-      int columns = integer_property(r, view, "columns", 1, 1024);
-      size_t length = (size_t)rows * columns;
-      if (rows != term->display_rows || columns != term->display_columns ||
-          !term->display) {
-        term->full_dirty = true;
-        term->display = g_realloc_n(term->display, length, sizeof *term->display);
-        term->display_selection = g_realloc_n(term->display_selection, length,
-                                              sizeof *term->display_selection);
-      }
-      term->display_length = length;
-      term->display_rows = rows;
-      term->display_columns = columns;
-      term->rows = rows;
-      term->columns = columns;
-      term->offset = integer_property(r, view, "offset", 0, G_MAXINT);
-      term->history_count = integer_property(r, view, "history", 0, G_MAXINT);
-      ZxValue cursor = property(r, view, "cursor");
-      term->cursor = (VTermPos){integer_property(r, cursor, "row", 0, rows - 1),
-                                integer_property(r, cursor, "column", 0, columns - 1)};
-      term->cursor_visible = zx_truth(property(r, cursor, "visible"));
-      term->cursor_blink = zx_truth(property(r, cursor, "blink"));
-      term->cursor_shape = integer_property(r, cursor, "shape", 0, 3);
-      ZxValue lines = property(r, view, "lines");
-      if (lines.type != ZX_ARRAY || lines.heap->length != (size_t)rows) {
-        zx_error("invalid terminal display rows");
-      }
-      for (int row = 0; row < rows; row++) {
-        ZxValue line = lines.heap->items[row];
-        if (line.type == ZX_NULL) {
-          continue;
-        }
-        term->dirty_rows[row] = true;
-        if (line.type != ZX_ARRAY || line.heap->length != (size_t)columns) {
-          zx_error("invalid terminal display columns");
-        }
-        for (int col = 0; col < columns; col++) {
-          size_t at = (size_t)row * columns + col;
-          VTermScreenCell *cell = &term->display[at];
-          *cell = (VTermScreenCell){0};
-          ZxValue value = line.heap->items[col];
-          ZxValue chars = property(r, value, "chars");
-          if (chars.type != ZX_ARRAY || chars.heap->length > VTERM_MAX_CHARS_PER_CELL) {
-            zx_error("invalid terminal cell text");
-          }
-          for (size_t c = 0; c < chars.heap->length; c++) {
-            cell->chars[c] = (uint32_t)zx_check_number(
-                chars.heap->items, chars.heap->length, c, "terminal scalar");
-          }
-          cell->width = integer_property(r, value, "width", 0, 2);
-          unsigned fg = integer_property(r, value, "foreground", 0, 0xffffff),
-                   bg = integer_property(r, value, "background", 0, 0xffffff);
-          cell->fg =
-              (VTermColor){.rgb = {.red = fg >> 16, .green = fg >> 8, .blue = fg}};
-          cell->bg =
-              (VTermColor){.rgb = {.red = bg >> 16, .green = bg >> 8, .blue = bg}};
-          if (zx_truth(property(r, value, "defaultBackground"))) {
-            cell->bg.type |= VTERM_COLOR_DEFAULT_BG;
-          }
-          unsigned attrs = integer_property(r, value, "attributes", 0, 0x3ffff);
-          cell->attrs.bold = attrs & 1;
-          cell->attrs.underline = (attrs >> 1) & 3;
-          cell->attrs.italic = (attrs >> 3) & 1;
-          cell->attrs.blink = (attrs >> 4) & 1;
-          cell->attrs.reverse = (attrs >> 5) & 1;
-          cell->attrs.conceal = (attrs >> 6) & 1;
-          cell->attrs.strike = (attrs >> 7) & 1;
-          cell->hyperlink = property(r, value, "hyperlink").type != ZX_NULL;
-          term->display_selection[at] = zx_truth(property(r, value, "selected"));
-        }
-      }
-      term->dirty = true;
-    }
-    return frame(pool, term, args, 3);
+    return frame(r, pool, term, args, 3);
   }
   }
   return zx_null();

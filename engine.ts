@@ -15,6 +15,7 @@ import {
   terminal_engine_resize,
   terminal_engine_snapshot,
   terminal_engine_changes,
+  terminal_engine_paint,
   terminal_engine_take_clipboard,
   terminal_engine_reply_clipboard,
   terminal_utf8,
@@ -85,6 +86,30 @@ export interface Changes extends ScreenState {
 }
 
 export const changes = terminal_engine_changes as (id: number) => Changes | null;
+
+export interface PaintOptions {
+  width: number;
+  height: number;
+  cellWidth: number;
+  cellHeight: number;
+  cursor: number;
+  selectionForeground: number;
+  selectionBackground: number;
+  cursorShape: number;
+  allowBold: boolean;
+  monospace: boolean;
+  blink: boolean;
+  full?: boolean;
+}
+
+/** Pixel clip x/y/width/height follows the operation: 0 restores background;
+ * 1 adds RGB; 2 adds RGB, font weight, italic and Unicode text. */
+export type PaintCommand = (number | boolean | string)[];
+
+export const paint = terminal_engine_paint as (
+  id: number,
+  options: PaintOptions
+) => PaintCommand[] | null;
 export const takeClipboard = terminal_engine_take_clipboard as (
   id: number
 ) => string | null;

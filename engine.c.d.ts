@@ -1,4 +1,4 @@
-import type { Changes, Snapshot } from "./engine";
+import type { Changes, PaintCommand, PaintOptions, Snapshot } from "./engine";
 
 export declare const terminal_engine_create: (
   rows: number,
@@ -19,6 +19,11 @@ export declare const terminal_engine_resize: (
 export declare const terminal_engine_snapshot: (id: number) => Snapshot | null;
 
 export declare const terminal_engine_changes: (id: number) => Changes | null;
+
+export declare const terminal_engine_paint: (
+  id: number,
+  options: PaintOptions
+) => PaintCommand[] | null;
 
 export declare const terminal_engine_take_clipboard: (id: number) => string | null;
 
