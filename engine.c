@@ -632,6 +632,16 @@ zx_value terminal_engine_key(int id, zx_value name, int modifiers) {
     return zxv_boolean(false);
   }
 
+  static const char *ignored[] = {
+      "Shift",       "Control",      "Alt",        "Meta",  "AltGraph",
+      "CapsLock",    "NumLock",      "ScrollLock", "Pause", "PrintScreen",
+      "ContextMenu", "Unidentified", "Dead"};
+  for (size_t i = 0; i < sizeof ignored / sizeof ignored[0]; i++) {
+    if (zxv_equal(name, zxv_string(ignored[i]))) {
+      return zxv_boolean(false);
+    }
+  }
+
   static const struct {
     const char *name;
     VTermKey key;

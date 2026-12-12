@@ -314,9 +314,6 @@ zx_value terminal_key(zx_value pool, zx_value id, zx_value name, zx_value mods,
     return zxv_boolean(0);
   }
   int engine = engine_id(entry), mode = (int)zxv_as_number(binding);
-  zxv_truth(
-      terminal_engine_scroll(engine, -numeric(terminal_engine_info(engine), "offset")));
-  zxv_truth(terminal_engine_select(engine, 0, 0, 4));
   bool accepted;
   if (mode == 1 || mode == 2) {
     zx_value bytes = zxv_array();
@@ -325,6 +322,11 @@ zx_value terminal_key(zx_value pool, zx_value id, zx_value name, zx_value mods,
   } else {
     accepted = zxv_truth(terminal_engine_key(
         engine, mode == 3 ? zxv_string("Delete") : name, (int)zxv_as_number(mods)));
+  }
+  if (accepted) {
+    zxv_truth(terminal_engine_scroll(engine,
+                                     -numeric(terminal_engine_info(engine), "offset")));
+    zxv_truth(terminal_engine_select(engine, 0, 0, 4));
   }
   flush(pool, id, entry);
   return zxv_boolean(accepted);
