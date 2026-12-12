@@ -35,44 +35,50 @@ static void decode_utf8(VTermEncoding *enc, void *data_,
   printf("BEGIN UTF-8\n");
 #endif
 
-  for(; *pos < bytelen && *cpi < cplen; (*pos)++) {
-    unsigned char c = bytes[*pos];
+  /* Keep the cursors local while decoding a run. A control byte, or an
+   * ASCII byte following an incomplete sequence when the output fills,
+   * must be left for the next call. */
+  size_t input = *pos;
+  int output = *cpi;
+  int remaining = data->bytes_remaining;
+  for(; input < bytelen && output < cplen; input++) {
+    unsigned char c = bytes[input];
 
 #ifdef DEBUG_PRINT_UTF8
-    printf(" pos=%zd c=%02x rem=%d\n", *pos, c, data->bytes_remaining);
+    printf(" pos=%zd c=%02x rem=%d\n", input, c, remaining);
 #endif
 
     if(c < 0x20) // C0
-      return;
+      break;
 
-    else if(c >= 0x20 && c < 0x7f) {
-      if(data->bytes_remaining) {
-        data->bytes_remaining = 0;
-        cp[(*cpi)++] = UNICODE_INVALID;
-        if(*cpi == cplen)
-          return;
+    else if(c < 0x7f) {
+      if(remaining) {
+        remaining = 0;
+        cp[output++] = UNICODE_INVALID;
+        if(output == cplen)
+          break;
       }
 
-      cp[(*cpi)++] = c;
+      cp[output++] = c;
 #ifdef DEBUG_PRINT_UTF8
       printf(" UTF-8 char: U+%04x\n", c);
 #endif
     }
 
     else if(c == 0x7f) // DEL
-      return;
+      break;
 
-    else if(c >= 0x80 && c < 0xc0) {
-      if(!data->bytes_remaining) {
-        cp[(*cpi)++] = UNICODE_INVALID;
+    else if(c < 0xc0) {
+      if(!remaining) {
+        cp[output++] = UNICODE_INVALID;
         continue;
       }
 
       data->this_cp <<= 6;
       data->this_cp |= c & 0x3f;
-      data->bytes_remaining--;
+      remaining--;
 
-      if(!data->bytes_remaining) {
+      if(!remaining) {
 #ifdef DEBUG_PRINT_UTF8
         printf(" UTF-8 raw char U+%04x bytelen=%d ", data->this_cp, data->bytes_total);
 #endif
@@ -102,59 +108,63 @@ static void decode_utf8(VTermEncoding *enc, void *data_,
 #ifdef DEBUG_PRINT_UTF8
         printf(" char: U+%04x\n", data->this_cp);
 #endif
-        cp[(*cpi)++] = data->this_cp;
+        cp[output++] = data->this_cp;
       }
     }
 
     else if(c >= 0xc0 && c < 0xe0) {
-      if(data->bytes_remaining)
-        cp[(*cpi)++] = UNICODE_INVALID;
+      if(remaining)
+        cp[output++] = UNICODE_INVALID;
 
       data->this_cp = c & 0x1f;
       data->bytes_total = 2;
-      data->bytes_remaining = 1;
+      remaining = 1;
     }
 
     else if(c >= 0xe0 && c < 0xf0) {
-      if(data->bytes_remaining)
-        cp[(*cpi)++] = UNICODE_INVALID;
+      if(remaining)
+        cp[output++] = UNICODE_INVALID;
 
       data->this_cp = c & 0x0f;
       data->bytes_total = 3;
-      data->bytes_remaining = 2;
+      remaining = 2;
     }
 
     else if(c >= 0xf0 && c < 0xf8) {
-      if(data->bytes_remaining)
-        cp[(*cpi)++] = UNICODE_INVALID;
+      if(remaining)
+        cp[output++] = UNICODE_INVALID;
 
       data->this_cp = c & 0x07;
       data->bytes_total = 4;
-      data->bytes_remaining = 3;
+      remaining = 3;
     }
 
     else if(c >= 0xf8 && c < 0xfc) {
-      if(data->bytes_remaining)
-        cp[(*cpi)++] = UNICODE_INVALID;
+      if(remaining)
+        cp[output++] = UNICODE_INVALID;
 
       data->this_cp = c & 0x03;
       data->bytes_total = 5;
-      data->bytes_remaining = 4;
+      remaining = 4;
     }
 
     else if(c >= 0xfc && c < 0xfe) {
-      if(data->bytes_remaining)
-        cp[(*cpi)++] = UNICODE_INVALID;
+      if(remaining)
+        cp[output++] = UNICODE_INVALID;
 
       data->this_cp = c & 0x01;
       data->bytes_total = 6;
-      data->bytes_remaining = 5;
+      remaining = 5;
     }
 
     else {
-      cp[(*cpi)++] = UNICODE_INVALID;
+      cp[output++] = UNICODE_INVALID;
     }
   }
+
+  *pos = input;
+  *cpi = output;
+  data->bytes_remaining = remaining;
 }
 
 static VTermEncoding encoding_utf8 = {
