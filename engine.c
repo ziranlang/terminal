@@ -615,10 +615,13 @@ zx_value terminal_engine_scroll(int id, int rows) {
     return zxv_boolean(false);
   }
   long long next = (long long)engine->offset + rows;
-  engine->offset = engine->alternate || next < 0  ? 0
-                   : next > engine->history_count ? engine->history_count
-                                                  : (int)next;
-  all_dirty(engine);
+  int offset = engine->alternate || next < 0  ? 0
+               : next > engine->history_count ? engine->history_count
+                                              : (int)next;
+  if (offset != engine->offset) {
+    engine->offset = offset;
+    all_dirty(engine);
+  }
   return zxv_boolean(true);
 }
 
@@ -773,8 +776,10 @@ zx_value terminal_engine_select(int id, int row, int column, int mode) {
     return zxv_boolean(false);
   }
   if (mode == 4) {
-    engine->selected = engine->selecting = false;
-    all_dirty(engine);
+    if (engine->selected || engine->selecting) {
+      engine->selected = engine->selecting = false;
+      all_dirty(engine);
+    }
     return zxv_boolean(true);
   }
   if (row < 0) {
