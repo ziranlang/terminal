@@ -226,6 +226,9 @@ zx_value terminal_poll(zx_value pool, zx_value id) {
   int length = (int)zxv_length(bytes);
   int engine = engine_id(entry);
   zx_value clipboard = zxv_null();
+  int budget = (int)zxv_as_number(limit);
+  field(entry, "saturated",
+        zxv_boolean(length == budget && numeric(read, "status") < 0));
   if (length) {
     double start = zxv_now();
     if (!zxv_truth(terminal_engine_feed(engine, bytes))) {
@@ -234,10 +237,9 @@ zx_value terminal_poll(zx_value pool, zx_value id) {
     // Target one frame of work. Only grow on a full read, so idle polls and
     // short echoes cannot train a slow session to request a large burst.
     double elapsed = zxv_now() - start;
-    int budget = (int)zxv_as_number(limit);
-    if (elapsed > 20 && budget > 64) {
+    if (elapsed > 36 && budget > 64) {
       field(entry, "readLimit", zxv_number(budget / 2));
-    } else if (length == budget && elapsed >= 0 && elapsed < 6 && budget < 4096) {
+    } else if (length == budget && elapsed >= 0 && elapsed < 14 && budget < 4096) {
       field(entry, "readLimit", zxv_number(budget * 2));
     }
     flush(pool, id, entry);
@@ -324,11 +326,21 @@ zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value hei
   rows = rows < 1 ? 1 : rows > 512 ? 512 : rows;
   columns = columns < 1 ? 1 : columns > 1024 ? 1024 : columns;
   int engine = engine_id(entry);
-  if (!terminal_engine_dirty(engine) && !zxv_truth(property(entry, "redraw")) &&
+  if (!zxv_truth(property(entry, "redraw")) &&
       zxv_equal(width, property(entry, "width")) &&
-      zxv_equal(height, property(entry, "height")) &&
-      zxv_equal(blink, property(entry, "blink"))) {
-    return property(entry, "image");
+      zxv_equal(height, property(entry, "height"))) {
+    if (!terminal_engine_dirty(engine) && zxv_equal(blink, property(entry, "blink"))) {
+      return property(entry, "image");
+    }
+    // During sustained output, combine adjacent reads into one drawing. Keep
+    // processing every byte, reply and input event between refreshes. A short
+    // read, exit, resize or profile change always shows the latest frame.
+    if (zxv_truth(property(entry, "saturated"))) {
+      double age = zxv_now() - zxv_as_number(property(entry, "drawnAt"));
+      if (age >= 0 && age < 80) {
+        return property(entry, "image");
+      }
+    }
   }
   zx_value info = terminal_engine_info(engine);
   if (rows != numeric(info, "rows") || columns != numeric(info, "columns")) {
@@ -357,6 +369,7 @@ zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value hei
   zx_value values[] = {width, height, commands};
   zx_value image = transport(pool, id, TERMINAL_IO_DRAW, values, 3);
   field(entry, "redraw", zxv_boolean(0));
+  field(entry, "drawnAt", zxv_number(zxv_now()));
   field(entry, "image", image);
   return image;
 }

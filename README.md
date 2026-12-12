@@ -119,6 +119,9 @@ backpressure and are retried by subsequent polls. Closing cancels queued I/O.
 `profile` sets font, colors, history, bold and cursor appearance. `frame`
 resizes the model and PTY to the measured cells and returns an image handle.
 The engine reuses short, unchanged drawing sequences when whole rows move.
+When consecutive PTY reads fill the byte budget, the view groups updates for
+up to 80 ms after a draw while the controller continues handling input and
+replies. Short reads, exit, resize and profile changes end that wait.
 Changed rows cross the drawing boundary together. The Linux painter retains
 its surface and batches plain fixed-pitch text runs. Terminal palette colors
 are independent of system styling around the view.
