@@ -266,22 +266,16 @@ static int push_line(int columns, const VTermScreenCell *cells, void *user) {
   if (engine->alternate || !engine->history_limit) {
     return 0;
   }
-  // A full ring can overwrite its oldest allocation when the width is unchanged.
-  HistoryRow *oldest = engine->history_count == engine->history_limit
-                           ? &engine->history[engine->history_start]
-                           : NULL;
-  VTermScreenCell *copy = oldest && oldest->columns == columns
-                              ? oldest->cells
-                              : malloc((size_t)columns * sizeof *copy);
+  // Cells contain only integer fields. Store a packed snapshot so collection
+  // does not trace every character, color and attribute as a possible pointer.
+  VTermScreenCell *copy =
+      zxv_copy_words(cells, (size_t)columns * sizeof *copy / sizeof(uint32_t));
   if (!copy) {
     engine->failed = true;
     return 0;
   }
-  memcpy(copy, cells, (size_t)columns * sizeof *copy);
-  if (oldest) {
-    if (copy != oldest->cells) {
-      free(oldest->cells);
-    }
+  if (engine->history_count == engine->history_limit) {
+    free(engine->history[engine->history_start].cells);
     engine->history_start = (engine->history_start + 1) % engine->history_capacity;
     engine->history_count--;
   }
