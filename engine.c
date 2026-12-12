@@ -492,7 +492,7 @@ static bool byte_array(zx_value bytes, size_t limit) {
 
 zx_value terminal_engine_feed(int id, zx_value bytes) {
   Engine *engine = lookup(id);
-  if (!engine || engine->failed || !byte_array(bytes, 65536)) {
+  if (!engine || engine->failed || !zxv_is_array(bytes) || zxv_length(bytes) > 65536) {
     return zxv_boolean(false);
   }
   size_t length = (size_t)zxv_length(bytes);
@@ -500,8 +500,19 @@ zx_value terminal_engine_feed(int id, zx_value bytes) {
   if (!buffer) {
     return zxv_boolean(false);
   }
+  // Reject the whole packet before the parser can consume its valid prefix.
   for (size_t i = 0; i < length; i++) {
-    buffer[i] = (char)zxv_as_number(zxv_get(bytes, zxv_number(i)));
+    zx_value value = zxv_get(bytes, zxv_number(i));
+    if (!zxv_is_number(value)) {
+      free(buffer);
+      return zxv_boolean(false);
+    }
+    double byte = zxv_as_number(value);
+    if (!(byte >= 0 && byte <= 255) || (int)byte != byte) {
+      free(buffer);
+      return zxv_boolean(false);
+    }
+    buffer[i] = (char)byte;
   }
   size_t used = vterm_input_write(engine->vt, buffer, length);
   free(buffer);
