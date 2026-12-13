@@ -6,7 +6,7 @@ static void scroll_to(XTerm *t, int row) {
     terminal_engine_scroll(t->id, current - row);
     sync_buffer(t);
     emit(t, "onScroll", zxv_number(row));
-    render(t, 0, t->state->rows - 1);
+    render_changes(t);
   }
 }
 
@@ -203,7 +203,7 @@ static void write_data(XTerm *t, bool newline) {
     emit(t, "onScroll", zxv_number(next));
   }
   drain(t, false);
-  render(t, 0, s->rows - 1);
+  render_changes(t);
 }
 
 // Keep the packet at the head of the queue until its parser callbacks settle.
@@ -257,6 +257,7 @@ static void destroy(XTerm *t) {
   terminal_engine_close(t->id);
   instances[(int)u_num(t->term, "_slot")] = NULL;
   release_normal(t);
+  destroy_view(t);
   free(t->fragment);
   free(t);
 }

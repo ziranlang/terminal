@@ -47,79 +47,71 @@ static zx_value blink_frame(zx_value term, zx_value args) {
   return zxv_boolean(changed);
 }
 
-static zx_value cell_style(XTerm *t, VTermScreenCell *cell, int x, int y) {
+#include "rows.h"
+
+static zx_value cell_style(XTerm *t, ViewRow *row, VTermScreenCell *cell, int x) {
+  const RowOverlay *overlay = &row->overlay;
   int fg = color_number(cell->fg), bg = color_number(cell->bg);
   if (fg >= 0 && fg < 8 && cell->attrs.bold &&
-      zxv_truth(u_get(t->options, "drawBoldTextInBrightColors"))) {
+      zxv_truth(row_style(t, row, BRIGHT_BOLD))) {
     fg += 8;
   }
   zx_value ink =
-      color_mode(cell->fg) == 3 ? hex_color(fg) : palette(t, fg < 0 ? 256 : fg);
+      color_mode(cell->fg) == 3 ? hex_color(fg) : row_style(t, row, fg < 0 ? 256 : fg);
   zx_value paper =
-      color_mode(cell->bg) == 3 ? hex_color(bg) : palette(t, bg < 0 ? 257 : bg);
+      color_mode(cell->bg) == 3 ? hex_color(bg) : row_style(t, row, bg < 0 ? 257 : bg);
   if (cell->attrs.reverse) {
     zx_value tmp = ink;
     ink = paper;
     paper = tmp;
   }
-  for (size_t i = 0; i < u_length(t->decorations); i++) {
-    zx_value item = u_at(t->decorations, i), opts = u_get(item, "options");
-    int left = (int)u_num(opts, "x"), top = (int)u_num(u_get(item, "marker"), "line");
-    int width = (int)u_num(opts, "width"), height = (int)u_num(opts, "height");
-    if (!width) {
-      width = 1;
-    }
-    if (!height) {
-      height = 1;
-    }
-    if (u_is(u_get(opts, "anchor"), "right")) {
-      left = t->state->cols - left - width;
-    }
-    if (x >= left && x < left + width && y >= top && y < top + height) {
-      if (zxv_is_string(u_get(opts, "foregroundColor"))) {
-        ink = u_get(opts, "foregroundColor");
+  zx_value decorations = row->decorations;
+  for (size_t i = 0; i < u_length(decorations); i += 4) {
+    if (x >= u_int(decorations, i) && x < u_int(decorations, i + 1)) {
+      if (zxv_is_string(u_at(decorations, i + 2))) {
+        ink = u_at(decorations, i + 2);
       }
-      if (zxv_is_string(u_get(opts, "backgroundColor"))) {
-        paper = u_get(opts, "backgroundColor");
+      if (zxv_is_string(u_at(decorations, i + 3))) {
+        paper = u_at(decorations, i + 3);
       }
     }
   }
-  int pos = y * t->state->cols + x;
-  if (pos >= t->start && pos < t->end) {
-    ink = themed(t, "selectionForeground", ink);
-    paper = themed(t, "selectionBackground", zxv_string("#384969"));
-    if (!t->focused) {
-      paper = themed(t, "selectionInactiveBackground", paper);
+  if (x >= overlay->start && x < overlay->end) {
+    zx_value selection = row_style(t, row, SELECTION_INK);
+    if (zxv_is_string(selection)) {
+      ink = selection;
+    }
+    paper = row_style(t, row, SELECTION_PAPER);
+    if (overlay->inactive) {
+      zx_value inactive = row_style(t, row, INACTIVE_PAPER);
+      if (zxv_is_string(inactive)) {
+        paper = inactive;
+      }
     }
   }
   zx_value style = zxv_string("");
-  if (y == terminal_engine_base(t->id) + t->state->pos.row && x == t->state->pos.col &&
-      t->state->mode.cursor_visible && !(t->focused && t->blink_hidden)) {
-    zx_value shape =
-        u_get(t->options, t->focused ? "cursorStyle" : "cursorInactiveStyle");
-    if (t->focused && t->cursor_style) {
-      shape = zxv_string(t->cursor_style <= 2   ? "block"
-                         : t->cursor_style <= 4 ? "underline"
-                                                : "bar");
-    }
-    zx_value cursor = palette(t, 258);
-    if (u_is(shape, "block")) {
-      ink = themed(t, "cursorAccent", palette(t, 257));
+  if (overlay->shape && x == overlay->cursor) {
+    zx_value cursor = row_style(t, row, 258);
+    if (overlay->shape == BLOCK_CURSOR) {
+      zx_value accent = row_style(t, row, CURSOR_ACCENT);
+      ink = zxv_is_string(accent) ? accent : row_style(t, row, 257);
       paper = cursor;
-    } else if (!u_is(shape, "none")) {
+    } else {
       zx_value rule =
-          u_is(shape, "bar")
-              ? u_pixels("border-left:", u_num(t->options, "cursorWidth"), "px solid ")
-              : zxv_string(u_is(shape, "underline") ? "border-bottom:2px solid "
-                                                    : "outline:1px solid ");
+          overlay->shape == BAR_CURSOR
+              ? u_pixels("border-left:",
+                         u_value_number(row_style(t, row, CURSOR_WIDTH)), "px solid ")
+              : zxv_string(overlay->shape == UNDERLINE_CURSOR
+                               ? "border-bottom:2px solid "
+                               : "outline:1px solid ");
       style = u_suffix(zxv_concat(rule, cursor), ";");
     }
   }
   style = zxv_concat(u_suffix(style, "color:"), cell->attrs.conceal ? paper : ink);
   style = zxv_concat(u_suffix(style, ";background:"), paper);
-  style = zxv_concat(u_suffix(style, ";font-weight:"),
-                     zxv_to_string(u_get(t->options, cell->attrs.bold ? "fontWeightBold"
-                                                                      : "fontWeight")));
+  style = zxv_concat(
+      u_suffix(style, ";font-weight:"),
+      zxv_to_string(row_style(t, row, cell->attrs.bold ? BOLD_WEIGHT : NORMAL_WEIGHT)));
   if (cell->attrs.italic) {
     style = u_suffix(style, ";font-style:italic");
   }
@@ -127,14 +119,11 @@ static zx_value cell_style(XTerm *t, VTermScreenCell *cell, int x, int y) {
     style = u_suffix(style, ";opacity:0.5");
   }
   bool underline = cell->attrs.underline || cell->hyperlink;
-  if (contains_link(t->hovered, x, y)) {
-    zx_value decor = u_get(t->hovered, "decorations");
-    if (!u_is_object(decor) || zxv_truth(u_get(decor, "pointerCursor"))) {
+  if (x >= overlay->hover_start && x < overlay->hover_end) {
+    if (overlay->pointer) {
       style = u_suffix(style, ";cursor:pointer");
     }
-    if (!u_is_object(decor) || zxv_truth(u_get(decor, "underline"))) {
-      underline = true;
-    }
+    underline = underline || overlay->underline;
   }
   if (underline || cell->attrs.strike || cell->fg.type & OVERLINE) {
     style = u_suffix(style, ";text-decoration:");
@@ -160,37 +149,42 @@ static void span(zx_value children, zx_value text, zx_value style) {
   u_push(children, node);
 }
 
-static zx_value screen_rows(zx_value term, zx_value args) {
-  XTerm *t = instance(term);
-  zx_value rows = zxv_array();
-  if (!t) {
-    return rows;
+static bool joined_at(zx_value joins, int offset) {
+  for (size_t i = 0; i < u_length(joins); i += 2) {
+    if (offset >= u_int(joins, i) && offset < u_int(joins, i + 1)) {
+      return true;
+    }
   }
-  if (t->synchronized) {
-    return t->cached_rows;
-  }
-  int top = terminal_engine_base(t->id) - terminal_engine_offset(t->id);
-  for (int y = 0; y < t->state->rows; y++) {
-    zx_value runs = zxv_array(), style = zxv_string(""), text = zxv_string("");
-    int offset = 0;
-    for (int x = 0; x < t->state->cols; x++) {
-      VTermScreenCell cell;
-      terminal_engine_cell(t->id, top + y, x, &cell);
-      if (cell.chars[0] == UINT32_MAX) {
-        continue;
-      }
-      zx_value next = cell_style(t, &cell, x, top + y);
-      bool joined = false;
-      for (size_t i = 0; i < u_length(t->joiners); i++) {
-        zx_value ranges = u_at(u_get(u_at(t->joiners, i), "ranges"), y);
-        for (size_t j = 0; j < u_length(ranges); j++) {
-          zx_value range = u_at(ranges, j);
-          if (offset >= u_int(range, 0) && offset < u_int(range, 1)) {
-            joined = true;
-            break;
-          }
-        }
-      }
+  return false;
+}
+
+// A contiguous run normally shares one pen. Resolve its CSS once, including
+// boundaries introduced by overlays and UTF-16 character join ranges.
+static bool same_pen(const VTermScreenCell *a, const VTermScreenCell *b) {
+  return !memcmp(&a->fg, &b->fg, sizeof a->fg) &&
+         !memcmp(&a->bg, &b->bg, sizeof a->bg) &&
+         !memcmp(&a->attrs, &b->attrs, sizeof a->attrs) && a->hyperlink == b->hyperlink;
+}
+
+static zx_value build_row(XTerm *t, ViewRow *row, int y) {
+  zx_value runs = zxv_array(), style = zxv_string(""), text = zxv_string("");
+  int offset = 0, last_flags = -1;
+  VTermScreenCell previous = {0};
+  RowOverlay *o = &row->overlay;
+  memset(row->styles, 0, sizeof row->styles);
+  for (int x = 0; x < t->state->cols; x++) {
+    VTermScreenCell cell;
+    terminal_engine_cell(t->id, y, x, &cell);
+    if (cell.chars[0] == UINT32_MAX) {
+      continue;
+    }
+    bool joined = joined_at(row->joins, offset);
+    int flags = joined | ((x >= o->start && x < o->end) << 1) |
+                ((x >= o->hover_start && x < o->hover_end) << 2) |
+                ((o->shape && x == o->cursor) << 3);
+    if (flags != last_flags || u_length(row->decorations) ||
+        !same_pen(&previous, &cell)) {
+      zx_value next = cell_style(t, row, &cell, x);
       if (joined) {
         next = u_suffix(next, ";font-variant-ligatures:common-ligatures contextual");
       }
@@ -199,42 +193,131 @@ static zx_value screen_rows(zx_value term, zx_value args) {
         text = zxv_string("");
         style = next;
       }
-      zx_value glyph = cell.chars[0] ? terminal_engine_text(&cell) : zxv_char(160);
-      offset += u_length(glyph);
-      text = zxv_concat(text, glyph);
+      previous = cell;
+      last_flags = flags;
     }
-    span(runs, text, style);
-    zx_value row = u_node("div", "xterm-row", runs);
-    u_attr(row, "style", zxv_string("white-space:pre;flex-shrink:0"));
-    u_push(rows, row);
+    zx_value glyph = cell.chars[0] ? terminal_engine_text(&cell) : zxv_char(160);
+    offset += u_length(glyph);
+    text = zxv_concat(text, glyph);
   }
-  t->cached_rows = rows;
-  return rows;
+  span(runs, text, style);
+  zx_value node = u_node("div", "xterm-row", runs);
+  u_attr(node, "style", zxv_string("white-space:pre;flex-shrink:0"));
+  return node;
 }
 
-static void render(XTerm *t, int first, int last) {
-  if (!u_is_object(u_get(t->term, "element")) || t->synchronized) {
-    return;
+static zx_value join_row(XTerm *t, int y) {
+  if (!u_length(t->joiners)) {
+    return zxv_undefined();
   }
-  int top = terminal_engine_base(t->id) - terminal_engine_offset(t->id);
-  for (int y = first; y <= last && y < t->state->rows && u_length(t->joiners); y++) {
-    if (y < 0) {
+  zx_value line =
+      zxv_call1(u_get(u_get(t->buffer, "active"), "getLine"), zxv_number(y));
+  zx_value text = zxv_call1(u_get(line, "translateToString"), zxv_boolean(1));
+  zx_value joins = zxv_array();
+  for (size_t i = 0; !t->disposed && i < u_length(t->joiners); i++) {
+    zx_value ranges = zxv_call1(u_get(u_at(t->joiners, i), "callback"), text);
+    for (size_t j = 0; j < u_length(ranges); j++) {
+      zx_value range = u_at(ranges, j);
+      u_push(joins, u_at(range, 0));
+      u_push(joins, u_at(range, 1));
+    }
+  }
+  return joins;
+}
+
+// Joiners can call back into the public API. Resolve them before overlays so
+// a resize or scroll during a callback cannot mix two viewports in one frame.
+static bool update_joins(XTerm *t, int top) {
+  XTermView *view = t->view;
+  int count = (int)u_length(t->joiners), id = t->joiner_id;
+  bool rejoin = view->joiner_id != id || view->joiner_count != count;
+  for (int y = 0; y < view->count; y++) {
+    ViewRow *row = &view->rows[y];
+    if (!row->rejoin && !rejoin && !view->refresh[y]) {
       continue;
     }
-    zx_value line =
-        zxv_call1(u_get(u_get(t->buffer, "active"), "getLine"), zxv_number(y + top));
-    zx_value text = zxv_call1(u_get(line, "translateToString"), zxv_boolean(1));
-
-    for (size_t i = 0; i < u_length(t->joiners); i++) {
-      zx_value joiner = u_at(t->joiners, i);
-      zx_value ranges = zxv_call1(u_get(joiner, "callback"), text);
-      zxv_set(u_get(joiner, "ranges"), zxv_number(y), ranges);
+    bool force = view->refresh[y];
+    view->refresh[y] = false;
+    zx_value joins = join_row(t, top + y);
+    if (force || !same_values(row->joins, joins)) {
+      row->dirty = true;
+      row->joins = joins;
     }
+    row->rejoin = false;
+    if (count && (t->disposed || t->synchronized || view->count != t->state->rows ||
+                  view->columns != t->state->cols ||
+                  top != terminal_engine_base(t->id) - terminal_engine_offset(t->id))) {
+      return false;
+    }
+  }
+  view->joiner_id = id;
+  view->joiner_count = count;
+  return true;
+}
+
+static void update_surface(XTerm *t, zx_value node);
+
+// Writes notify extensions synchronously, while UI consumers request nodes
+// lazily. Keep invalidations until a draw, even across several writes.
+static void update_view(XTerm *t, bool notify) {
+  XTermView *view = t->view;
+  if (view->updating || t->synchronized) {
+    return;
+  }
+  view->updating = true;
+  int top;
+  do {
+    if (t->disposed || t->synchronized) {
+      view->updating = false;
+      return;
+    }
+    reconcile_rows(t);
+    top = terminal_engine_base(t->id) - terminal_engine_offset(t->id);
+  } while (!update_joins(t, top));
+  update_surface(t, u_get(t->term, "element"));
+  int cursor_row = terminal_engine_base(t->id) + t->state->pos.row,
+      shape = cursor_shape(t);
+  update_styles(t);
+  if (view->decorated || u_length(t->decorations)) {
+    update_decorations(t, top);
+    view->decorated = u_length(t->decorations) != 0;
+  }
+  bool affected[TERMINAL_ROW_LIMIT];
+  int start = view->count, end = -1;
+  for (int y = 0; y < view->count; y++) {
+    ViewRow *row = &view->rows[y];
+    RowOverlay current = overlay(t, top + y, cursor_row, shape);
+    if (memcmp(&row->overlay, &current, sizeof current)) {
+      row->overlay = current;
+      row->dirty = true;
+    }
+    affected[y] = row->dirty || row->moved;
+    if (affected[y]) {
+      if (start > y) {
+        start = y;
+      }
+      end = y;
+      view->changed = true;
+      if (row->dirty) {
+        row->ready = false;
+      }
+      row->dirty = row->moved = false;
+    }
+  }
+  view->updating = false;
+  if (!notify || end < start || t->disposed) {
+    return;
   }
   for (size_t i = 0; i < u_length(t->decorations); i++) {
     zx_value d = u_at(t->decorations, i);
     int y = (int)u_num(u_get(d, "marker"), "line") - top;
-    if (y < first || y > last) {
+    int height = (int)u_num(u_get(d, "options"), "height");
+    int limit = y + (height ? height : 1);
+    int line = y < start ? start : y;
+    while (line <= end && line < limit && !affected[line]) {
+      line++;
+    }
+    if (line > end || line >= limit) {
       continue;
     }
     if (!u_is_object(u_get(d, "element"))) {
@@ -242,7 +325,56 @@ static void render(XTerm *t, int first, int last) {
     }
     emit_list(u_get(d, "_render"), u_get(d, "element"));
   }
-  emit(t, "onRender", zxv_record("start", zxv_number(first), "end", zxv_number(last)));
+  emit(t, "onRender", zxv_record("start", zxv_number(start), "end", zxv_number(end)));
+}
+
+static zx_value screen_rows(zx_value term, zx_value args) {
+  XTerm *t = instance(term);
+  if (!t || t->disposed) {
+    return zxv_array();
+  }
+  XTermView *view = t->view;
+  if (t->synchronized || view->updating) {
+    return t->cached_rows;
+  }
+  t->depth++;
+  refresh_options(t);
+  update_view(t, false);
+  if (view->changed && !t->disposed && !t->synchronized) {
+    int top = terminal_engine_base(t->id) - terminal_engine_offset(t->id);
+    zx_value rows = zxv_array();
+    for (int y = 0; y < view->count; y++) {
+      ViewRow *row = &view->rows[y];
+      if (!row->ready) {
+        row->node = build_row(t, row, top + y);
+        row->ready = true;
+      }
+      u_push(rows, row->node);
+    }
+    t->cached_rows = rows;
+    view->changed = false;
+  }
+  zx_value result = t->cached_rows;
+  release_call(t);
+  return result;
+}
+
+static void render(XTerm *t, int first, int last) {
+  if (t->view) {
+    // Explicit refreshes must survive synchronized output, including those
+    // needed by character joiners whose state is external to the terminal.
+    for (int y = first < 0 ? 0 : first; y <= last && y < t->state->rows; y++) {
+      t->view->refresh[y] = true;
+    }
+    update_view(t, true);
+  }
+}
+
+static void render_changes(XTerm *t) {
+  if (t->view && (u_length(t->joiners) || u_length(t->decorations) ||
+                  u_length(u_get(t->events, "onRender")))) {
+    update_view(t, true);
+  }
 }
 
 static void link_event(zx_value link, const char *name, zx_value event) {
@@ -442,28 +574,52 @@ static zx_value view_event(zx_value context, zx_value args) {
   return result;
 }
 
-static zx_value open_view(XTerm *t, zx_value parent) {
-  zx_value node = u_node("div", "xterm", zxv_bind(screen_rows, t->term));
-  zx_value opts = t->options;
+static void update_surface(XTerm *t, zx_value node) {
+  XTermView *view = t->view;
+  zx_value opts = t->options, props = u_get(node, "props");
+  zx_value live = zxv_truth(u_get(opts, "screenReaderMode")) ? zxv_string("polite")
+                                                             : zxv_undefined();
+  if (!zxv_equal(live, u_get(props, "aria-live"))) {
+    u_set(props, "aria-live", live);
+  }
+  zx_value background = palette(t, 257), family = u_get(opts, "fontFamily");
+  double size = u_num(opts, "fontSize"), spacing = u_num(opts, "letterSpacing");
+  double height = 1.2 * size * u_num(opts, "lineHeight");
+  if (zxv_is_string(u_get(props, "style")) && zxv_equal(view->background, background) &&
+      zxv_equal(view->family, family) && view->size == size &&
+      view->spacing == spacing && view->line_height == height) {
+    return;
+  }
+  view->background = background;
+  view->family = family;
+  view->size = size;
+  view->spacing = spacing;
+  view->line_height = height;
   zx_value style =
       zxv_concat(zxv_string("display:flex;flex-direction:column;overflow:hidden;text-"
                             "align:left;white-space:pre;background:"),
-                 palette(t, 257));
-  style = zxv_concat(u_suffix(style, ";font-family:"), u_get(opts, "fontFamily"));
-  style =
-      u_number_suffix(u_suffix(style, ";font-size:"), u_num(opts, "fontSize"), "px;");
-  style = u_number_suffix(u_suffix(style, "letter-spacing:"),
-                          u_num(opts, "letterSpacing"), "px;");
-  style =
-      u_number_suffix(u_suffix(style, "line-height:"),
-                      1.2 * u_num(opts, "fontSize") * u_num(opts, "lineHeight"), "px;");
+                 background);
+  style = zxv_concat(u_suffix(style, ";font-family:"), family);
+  style = u_number_suffix(u_suffix(style, ";font-size:"), size, "px;");
+  style = u_number_suffix(u_suffix(style, "letter-spacing:"), spacing, "px;");
+  style = u_number_suffix(u_suffix(style, "line-height:"), height, "px;");
+  u_set(props, "style", style);
+}
+
+static zx_value open_view(XTerm *t, zx_value parent) {
+  if (!t->view) {
+    t->view = calloc(1, sizeof *t->view);
+    if (!t->view) {
+      zxv_throw(zxv_string("Cannot allocate terminal view"));
+    }
+  }
+  zx_value node = u_node("div", "xterm", zxv_bind(screen_rows, t->term));
+  if (t->synchronized) {
+    update_surface(t, node);
+  }
   u_attr(node, "id", u_pixels("xterm-", t->id, ""));
-  u_attr(node, "style", style);
   u_attr(node, "tabIndex", zxv_number(0));
   u_attr(node, "onFrame", zxv_bind(blink_frame, t->term));
-  if (zxv_truth(u_get(opts, "screenReaderMode"))) {
-    u_attr(node, "aria-live", zxv_string("polite"));
-  }
   u_attr(node, "role", zxv_string("textbox"));
   u_attr(node, "aria-label", u_get(xterm_strings(), "promptLabel"));
   const char *names[] = {"onKeyDown",     "onWheel",     "onPointerDown",

@@ -26,6 +26,7 @@ typedef struct {
   zx_value decorations, links, joiners, hovered, overrides;
   zx_value title, title_stack, pending, queue;
   zx_value selection, cached_rows;
+  struct XTermView *view;
   int start, end, anchor, joiner_id, serial, cursor_style, depth;
   bool reverse_wrap, synchronized, x10, pixel_mouse, blink_hidden, writing, disposed,
       focused, dragging;
@@ -149,6 +150,8 @@ static void dispose_all(zx_value items) {
 static void sync_buffer(XTerm *t);
 static void set_selection(XTerm *t, int first, int last);
 static void render(XTerm *t, int first, int last);
+static void render_changes(XTerm *t);
+static void destroy_view(XTerm *t);
 static void refresh_options(XTerm *t);
 static void send(XTerm *t, zx_value data, bool user);
 static void drain(XTerm *t, bool binary);

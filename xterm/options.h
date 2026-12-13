@@ -64,6 +64,8 @@ static void refresh_options(XTerm *t) {
       zxv_throw(zxv_string("Invalid scrollback"));
     }
     t->scrollback = limit;
+    // Trimming can move markers and selection even without another write.
+    sync_buffer(t);
   }
   t->state->mode.newline = zxv_truth(u_get(t->options, "convertEol"));
   int width = (int)u_num(t->options, "tabStopWidth");
