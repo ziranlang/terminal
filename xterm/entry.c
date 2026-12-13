@@ -198,8 +198,7 @@ static zx_value dispatch(XTerm *t, zx_value context, zx_value args) {
     return registration(t->links, zxv_record("provider", value));
   case JOINER: {
     int id = t->joiner_id++;
-    u_push(t->joiners,
-           zxv_record("callback", value, "id", zxv_number(id), "ranges", zxv_array()));
+    u_push(t->joiners, zxv_record("callback", value, "id", zxv_number(id)));
     return zxv_number(id);
   }
   case REMOVE_JOINER:

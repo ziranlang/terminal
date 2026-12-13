@@ -634,6 +634,13 @@ static void savecursor(VTermState *state, int save)
     VTermPos oldpos = state->pos;
 
     state->pos = state->saved.pos;
+    /* The screen may have shrunk since DECSC. Restore within the current
+     * grid, checking the row before looking up its line attributes. */
+    if(state->pos.row >= state->rows)
+      state->pos.row = state->rows - 1;
+    int width = THISROWWIDTH(state);
+    if(state->pos.col >= width)
+      state->pos.col = width > 0 ? width - 1 : 0;
     state->hyperlink.current = state->saved.hyperlink;
 
     settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, state->saved.mode.cursor_visible);

@@ -13,7 +13,7 @@ runner and in the browser.
 | `engine` | VT replay, screen, history, Find, input/reply encoding — display-free, identical native/browser |
 | `terminal` | Portable session controller; its Linux provider owns only child processes, PTY I/O, font metrics/rasterization, image storage, config and clipboard |
 | `xterm` | xterm.js 6 API, extension callbacks, buffer access and interactive Ziran elements on the shared engine |
-| `view` | Typed `TerminalView` TSX component: polls, resizes, paints, routes input |
+| `view` | `TerminalView` is a C component that polls, resizes, paints and routes input |
 
 `ziran/terminal/xterm` exposes `new Terminal(options)` in TypeScript,
 `xterm.Terminal(options)` in Lua and `zxv_call1(zxv_import("ziran/terminal/xterm",
@@ -29,6 +29,28 @@ The renderer uses text runs, so `clearTextureAtlas` invalidates the display
 instead of managing a WebGL atlas. The examples in `examples/frameworks/xterm`
 (with `.tsx`, `.lua` and `.c` extensions in the core checkout) show the same
 local echo, ANSI color and scrollback interactions on each frontend.
+
+The four public entries are C99 modules. Their `zx_module_init` functions
+publish the same typed ZX values to all three frontends. The `*.types.d.ts`
+files contain compile-time shapes only. Regenerate editor declarations from
+the SDK root with `npm run bindings -- modules/terminal`.
+
+The renderer tracks visible row versions independently of `changes()` and
+`paint()`. It reuses unchanged nodes, including rows that move on scroll.
+Cursor, selection, link, joiner, decoration and palette changes invalidate
+the affected rows. `refresh(start, end)` explicitly rebuilds that range.
+
+The xterm API starts in Unicode 6 mode. For Unicode 15.1 widths, register
+`unicode15` on each terminal that needs them. The provider shares the text
+module's tables for combining marks, East Asian widths and emoji sequences.
+
+```ts
+import { Terminal, unicode15 } from "ziran/terminal/xterm";
+
+const terminal = new Terminal({ allowProposedApi: true });
+terminal.unicode.register(unicode15);
+terminal.unicode.activeVersion = unicode15.version;
+```
 
 During a burst of PTY output the ZX engine keeps complete, unwrapped ASCII
 lines that scroll out of view as text with shared formatting. Find and Copy
@@ -168,5 +190,7 @@ The fork URL and exact revision are in `vendor/libvterm/REVISION`;
 attribution in `vendor/libvterm/LICENSE`. Update the owning fork, verify and
 push it, then import its `LICENSE`, `include/`, `src/` and `tbl2inc_c.pl`,
 generating encoding `.inc` files with the upstream build rule. Do not patch
-the snapshot. Unicode word classification compiles from the pinned SDK text
+the snapshot. The state and screen units include `vterm.h` to agree on a private
+12-codepoint cell capacity for emoji sequences. The public libvterm default
+remains six. Unicode word classification compiles from the pinned SDK text
 module's `unicode.h`.

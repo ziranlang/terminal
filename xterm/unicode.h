@@ -1,9 +1,12 @@
+#include "../../text/ziran_text.h"
+
 // Width policy is per terminal. The engine still performs text decoding,
 // scrolling, wrapping, insertion, REP and cell storage. A provider can change
 // the advance of a glyph (for example emoji were narrow in Unicode 6).
 static int glyph_width(XTerm *t, unsigned code, int width) {
   zx_value version = u_get(t->unicode, "activeVersion");
   if (u_is(version, "6")) {
+    t->preceding = 0;
     if (code >= 0x10000 && width) {
       return (code >= 0x20000 && code <= 0x2fffd) ||
                      (code >= 0x30000 && code <= 0x3fffd)
@@ -34,7 +37,10 @@ static int parse_text(const char *bytes, size_t length, void *user) {
     return t->next->text(bytes, run, s);
   }
   unsigned code = data[0];
-  int n = code < 192 ? 1 : code < 224 ? 2 : code < 240 ? 3 : 4;
+  int n = 1 + (int)zx_text_continuation_count(code);
+  if (code >= 128 && n == 1) {
+    return t->next->text(bytes, 1, s);
+  }
   if (n > (int)length) {
     return t->next->text(bytes, length, s);
   }
@@ -47,24 +53,45 @@ static int parse_text(const char *bytes, size_t length, void *user) {
     }
     code = (code << 6) | (data[i] & 63);
   }
-  int original = vterm_unicode_width(code, false),
-      width = glyph_width(t, code, original);
-  if (width == original || width < 1 || width > 2) {
+  if (!zx_text_valid_scalar(code, n - 1)) {
     return t->next->text(bytes, n, s);
   }
-  if (s->pos.col + width > s->cols && s->mode.autowrap) {
-    s->at_phantom = 1;
+  int end_col = s->combine_pos.col + s->combine_width;
+  if (s->combine_width <= 0 || s->pos.row != s->combine_pos.row ||
+      (s->pos.col != end_col && !(end_col == s->cols && s->at_phantom))) {
+    t->preceding = 0;
   }
-  // A change from wide to narrow at the margin must be made before the VT
-  // decides to wrap. Advance using the state machine's single-cell path,
-  // then publish the actual glyph through the same screen callback.
-  if (original == 2 && width == 1) {
-    t->next->text(" ", 1, s);
+  int original = vterm_unicode_width(code, false),
+      width = glyph_width(t, code, original);
+  // A joining provider may widen the previous glyph (e.g. VS16) or add
+  // another scalar without advancing the cursor (e.g. an emoji ZWJ pair).
+  if ((t->preceding & 1) && width >= 1 && width <= 2 && s->combine_width > 0 &&
+      s->combine_pos.col + width <= s->cols) {
+    size_t at = 0;
+    while (at < s->combine_chars_size && s->combine_chars[at]) {
+      at++;
+    }
+    if (at && at + 1 < s->combine_chars_size) {
+      s->combine_chars[at] = code;
+      s->combine_chars[at + 1] = 0;
+    }
+  } else if (width == original || width < 1 || width > 2) {
+    return t->next->text(bytes, n, s);
   } else {
-    t->next->text(bytes, n, s);
+    if (s->pos.col + width > s->cols && s->mode.autowrap) {
+      s->at_phantom = 1;
+    }
+    // A change from wide to narrow at the margin must be made before the VT
+    // decides to wrap. Advance using the state machine's single-cell path,
+    // then publish the actual glyph through the same screen callback.
+    if (original == 2 && width == 1) {
+      t->next->text(" ", 1, s);
+    } else {
+      t->next->text(bytes, n, s);
+    }
+    s->combine_chars[0] = code;
+    s->combine_chars[1] = 0;
   }
-  s->combine_chars[0] = code;
-  s->combine_chars[1] = 0;
   s->combine_width = width;
   VTermGlyphInfo glyph = {.chars = s->combine_chars,
                           .width = width,
@@ -93,10 +120,10 @@ static void prepare_bytes(XTerm *t, zx_value data) {
   n = (int)u_length(bytes);
   for (int i = 0; i < n; i++) {
     unsigned code = u_int(bytes, i);
-    if (code < 194 || code > 244) {
+    int length = 1 + (int)zx_text_continuation_count(code);
+    if (length == 1) {
       continue;
     }
-    int length = code < 224 ? 2 : code < 240 ? 3 : 4;
     int end = i + 1;
     while (end < n && end < i + length && (u_int(bytes, end) & 192) == 128) {
       end++;

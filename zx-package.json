@@ -4,19 +4,19 @@
   "description": "Terminal sessions with a VT screen and scrollback.",
   "entries": {
     "terminal": {
-      "source": "terminal.ts",
+      "source": "terminal.c",
       "kind": "library"
     },
     "engine": {
-      "source": "engine.ts",
+      "source": "engine.c",
       "kind": "library"
     },
     "xterm": {
-      "source": "xterm.ts",
+      "source": "xterm.c",
       "kind": "library"
     },
     "view": {
-      "source": "view.ts",
+      "source": "view.c",
       "kind": "library"
     }
   },

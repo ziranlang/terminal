@@ -18,10 +18,14 @@ extern "C" {
 #define VTERM_CHECK_VERSION \
         vterm_check_version(VTERM_VERSION_MAJOR, VTERM_VERSION_MINOR)
 
-/* Any cell can contain at most one basic printing character and 5 combining
- * characters. This number could be changed but will be ABI-incompatible if
- * you do */
-#define VTERM_MAX_CHARS_PER_CELL 6
+/* Keep the default six-codepoint ABI. Private builds can opt into longer
+ * grapheme clusters. Use the same capacity for the library and its callers
+ * because it determines the layout of VTermScreenCell. */
+#ifndef VTERM_MAX_CHARS_PER_CELL
+# define VTERM_MAX_CHARS_PER_CELL 6
+#elif VTERM_MAX_CHARS_PER_CELL < 2
+# error "A cell needs space for its base character and a combining character"
+#endif
 
 typedef struct VTerm VTerm;
 typedef struct VTermState VTermState;
