@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="620" viewBox="0 0 1080 620" font-family="system-ui,-apple-system,sans-serif">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3ecfb2"/></marker>
+    <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f2b544"/></marker>
+  </defs>
+  <rect width="1080" height="620" fill="#14161a"/>
+  <text x="40" y="44" fill="#e8eaed" font-size="24" font-weight="700">Terminal — VT engine in ZX, host does I/O and pixels only</text>
+
+  <g font-size="14">
+    <rect x="40" y="90" width="170" height="58" rx="10" fill="#1e2128" stroke="#2a2e37"/>
+    <text x="125" y="114" fill="#e8eaed" text-anchor="middle" font-weight="600">shell · htop · vim</text>
+    <text x="125" y="132" fill="#9aa0a6" text-anchor="middle" font-size="11">child processes</text>
+
+    <rect x="40" y="330" width="170" height="58" rx="10" fill="#1e2128" stroke="#2a2e37"/>
+    <text x="125" y="354" fill="#e8eaed" text-anchor="middle" font-weight="600">keyboard · paste</text>
+    <text x="125" y="372" fill="#9aa0a6" text-anchor="middle" font-size="11">TerminalView input</text>
+  </g>
+
+  <path d="M210 119 L250 119" stroke="#3ecfb2" fill="none" marker-end="url(#ar)"/>
+  <path d="M210 359 L250 359" stroke="#f2b544" fill="none" marker-end="url(#ar2)"/>
+
+  <rect x="250" y="90" width="190" height="298" rx="10" fill="#1e2128" stroke="#2a2e37"/>
+  <text x="345" y="116" fill="#e8eaed" text-anchor="middle" font-weight="700">Linux host provider</text>
+  <text x="345" y="134" fill="#9aa0a6" text-anchor="middle" font-size="11">service: terminal</text>
+  <line x1="270" y1="146" x2="420" y2="146" stroke="#2a2e37"/>
+  <text x="345" y="170" fill="#e8eaed" text-anchor="middle" font-size="13" font-family="ui-monospace,Menlo,monospace">pty.c</text>
+  <text x="345" y="188" fill="#9aa0a6" text-anchor="middle" font-size="11">raw bytes in / out</text>
+  <text x="345" y="216" fill="#e8eaed" text-anchor="middle" font-size="13" font-family="ui-monospace,Menlo,monospace">draw.c</text>
+  <text x="345" y="234" fill="#9aa0a6" text-anchor="middle" font-size="11">Pango/Cairo raster</text>
+  <text x="345" y="262" fill="#e8eaed" text-anchor="middle" font-size="13" font-family="ui-monospace,Menlo,monospace">bindings.c</text>
+  <text x="345" y="280" fill="#9aa0a6" text-anchor="middle" font-size="11">config · session files</text>
+  <text x="345" y="308" fill="#9aa0a6" text-anchor="middle" font-size="11">font metrics · clipboard</text>
+  <text x="345" y="326" fill="#9aa0a6" text-anchor="middle" font-size="11">image backdrops</text>
+  <text x="345" y="352" fill="#5f6368" text-anchor="middle" font-size="11">VT never runs here</text>
+
+  <path d="M440 170 L480 170" stroke="#3ecfb2" fill="none" marker-end="url(#ar)"/>
+  <text x="460" y="160" fill="#9aa0a6" font-size="10" text-anchor="middle">bytes</text>
+  <path d="M440 340 L480 340" stroke="#f2b544" fill="none" marker-end="url(#ar2)"/>
+  <text x="460" y="330" fill="#9aa0a6" font-size="10" text-anchor="middle">input</text>
+
+  <rect x="480" y="90" width="250" height="298" rx="10" fill="#172a26" stroke="#3ecfb2" stroke-width="1.5"/>
+  <text x="605" y="118" fill="#3ecfb2" text-anchor="middle" font-size="17" font-weight="700">ZX engine</text>
+  <text x="605" y="137" fill="#9aa0a6" text-anchor="middle" font-size="11">engine.zx — portable, no services</text>
+  <line x1="500" y1="148" x2="710" y2="148" stroke="#2f4a44"/>
+  <text x="605" y="170" fill="#e8eaed" text-anchor="middle" font-size="12" font-family="ui-monospace,Menlo,monospace">parser · state · screen</text>
+  <text x="605" y="190" fill="#e8eaed" text-anchor="middle" font-size="12" font-family="ui-monospace,Menlo,monospace">unicode · pen · keyboard</text>
+  <text x="605" y="210" fill="#e8eaed" text-anchor="middle" font-size="12" font-family="ui-monospace,Menlo,monospace">mouse · selection · find</text>
+  <text x="605" y="230" fill="#e8eaed" text-anchor="middle" font-size="12" font-family="ui-monospace,Menlo,monospace">history · reflow · links</text>
+  <text x="605" y="262" fill="#9aa0a6" text-anchor="middle" font-size="11">libvterm fork 366ae10 compiled to ZX</text>
+  <text x="605" y="282" fill="#9aa0a6" text-anchor="middle" font-size="11">module 471d8d1e · services: []</text>
+  <text x="605" y="302" fill="#9aa0a6" text-anchor="middle" font-size="11">digest df2626… · runs native + browser</text>
+  <text x="605" y="330" fill="#5f6368" text-anchor="middle" font-size="11">the only place VT state exists</text>
+
+  <path d="M730 170 L770 170" stroke="#3ecfb2" fill="none" marker-end="url(#ar)"/>
+  <text x="750" y="160" fill="#9aa0a6" font-size="10" text-anchor="middle">damage</text>
+  <path d="M730 340 L770 340" stroke="#f2b544" fill="none" marker-end="url(#ar2)"/>
+  <text x="750" y="330" fill="#9aa0a6" font-size="10" text-anchor="middle">replies</text>
+
+  <rect x="770" y="90" width="270" height="298" rx="10" fill="#1e2128" stroke="#2a2e37"/>
+  <text x="905" y="116" fill="#e8eaed" text-anchor="middle" font-weight="700">TerminalView</text>
+  <text x="905" y="134" fill="#9aa0a6" text-anchor="middle" font-size="11">view.zx — typed TSX component</text>
+  <line x1="790" y1="146" x2="1020" y2="146" stroke="#2a2e37"/>
+  <text x="905" y="170" fill="#e8eaed" text-anchor="middle" font-size="13">paint() → draw commands</text>
+  <text x="905" y="190" fill="#9aa0a6" text-anchor="middle" font-size="11">fills · glyph runs · clips</text>
+  <text x="905" y="218" fill="#e8eaed" text-anchor="middle" font-size="13">selection · cursor · scrollbar</text>
+  <text x="905" y="238" fill="#9aa0a6" text-anchor="middle" font-size="11">resolved in ZX per frame</text>
+  <text x="905" y="266" fill="#e8eaed" text-anchor="middle" font-size="13">key · paste · scroll events</text>
+  <text x="905" y="286" fill="#9aa0a6" text-anchor="middle" font-size="11">system appearance styles chrome,</text>
+  <text x="905" y="304" fill="#9aa0a6" text-anchor="middle" font-size="11">terminal colors stay user-owned</text>
+  <text x="905" y="330" fill="#5f6368" text-anchor="middle" font-size="11">raster happens in the host draw.c</text>
+
+  <path d="M905 388 L905 410 L345 410 L345 388" stroke="#3ecfb2" fill="none" marker-end="url(#ar)"/>
+  <text x="625" y="404" fill="#9aa0a6" font-size="10" text-anchor="middle">paint commands → raster → screen</text>
+
+  <rect x="40" y="446" width="1000" height="118" rx="10" fill="#1e2128" stroke="#2a2e37"/>
+  <text x="60" y="474" fill="#3ecfb2" font-size="15" font-weight="700">Verified on this tree</text>
+  <text x="60" y="500" fill="#e8eaed" font-size="13" font-family="ui-monospace,Menlo,monospace">replay: 23,550-char canonical dump identical on native runner and browser</text>
+  <text x="60" y="520" fill="#e8eaed" font-size="13" font-family="ui-monospace,Menlo,monospace">corpus: 16 steps — wide/combining UTF-8 · SGR · OSC 8 · alt screen · reflow · paste</text>
+  <text x="60" y="540" fill="#e8eaed" font-size="13" font-family="ui-monospace,Menlo,monospace">checks: tsc + ziran check ✓ · Xvfb: bash PTY ✓ · session save/restore ✓</text>
+  <text x="60" y="556" fill="#5f6368" font-size="11">browser shows capabilities().reason instead of opening a replacement shell</text>
+</svg>
