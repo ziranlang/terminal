@@ -24,8 +24,6 @@ static void release_terminal(void *term) {
   g_free(session->font);
   g_free(session->cwd);
   g_free(session->pixels);
-  g_free(session->display);
-  g_free(session->display_selection);
   g_free(session);
 }
 
@@ -161,10 +159,6 @@ static void set_backdrop(const ZxValue *args, size_t count) {
     }
     pool->backdrop = image;
     pool->opacity = opacity;
-    for (guint index = 0; index < pool->sessions->len; index++) {
-      Terminal *term = g_ptr_array_index(pool->sessions, index);
-      term->dirty = term->full_dirty = true;
-    }
   }
 }
 
@@ -176,9 +170,8 @@ static ZxValue open_session(ZxRuntime *r, const ZxValue *args, size_t count) {
   char *shell = zx_check_string(r, args, count, 1, NULL, "terminal.open");
   char *cwd = zx_check_string(r, args, count, 2, NULL, "terminal.open");
   char *command = zx_check_string(r, args, count, 3, NULL, "terminal.open");
-  int history = number(args, count, 4, -1, 100000);
+  (void)number(args, count, 4, -1, 100000);
   Terminal *term = g_new0(Terminal, 1);
-  (void)history;
   term->rows = 24;
   term->columns = 80;
   term->fd = term->status = -1;
@@ -208,14 +201,14 @@ static ZxValue profile(ZxRuntime *r, Terminal *term, const ZxValue *args,
   term->font = font;
   term->font_size = number(args, count, 1, 8, 72);
 
-  term->foreground = number(args, count, 3, 0, 0xffffff);
-  term->background = number(args, count, 4, 0, 0xffffff);
-  term->cursor_color = number(args, count, 5, 0, 0xffffff);
-  term->selection_foreground = number(args, count, 6, 0, 0xffffff);
-  term->selection_background = number(args, count, 7, 0, 0xffffff);
-  term->default_shape = number(args, count, 8, 1, 3);
-  term->allow_bold = count > 9 && zx_truth(args[9]);
-  term->dirty = term->full_dirty = true;
+  // Validate the shared profile, but only keep the background for rasterization.
+  for (size_t i = 3; i <= 7; i++) {
+    int color = number(args, count, i, 0, 0xffffff);
+    if (i == 4) {
+      term->background = color;
+    }
+  }
+  (void)number(args, count, 8, 1, 3);
   terminal_measure(term);
   return zx_boolean(true);
 }
@@ -247,7 +240,7 @@ static ZxValue text_value(ZxRuntime *r, char *text) {
 static ZxValue session(ZxRuntime *r, const ZxValue *args, size_t count) {
   Pool *pool = get_pool(args, count);
   int id = exact_integer(args, count, 1, 0, G_MAXINT);
-  int op = exact_integer(args, count, 2, TERMINAL_CLOSE, TERMINAL_LINK_AT);
+  int op = exact_integer(args, count, 2, TERMINAL_CLOSE, TERMINAL_PROFILE);
   guint index;
   Terminal *term = get_session(pool, id, &index);
   if (!term) {

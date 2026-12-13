@@ -4,6 +4,9 @@ The `engine` entry compiles the pinned libvterm parser, screen, Unicode
 width tables, history, input modes, selection, Find and links into portable
 C99/ZX. It has no services, native bindings, fonts, window or display dependency.
 The same image runs in the native ZX runner and the browser runner.
+For bursts of plain text at the bottom of the screen, the engine scrolls
+complete CRLF-terminated lines together. The parser still processes incomplete
+lines, Unicode, control sequences and changes to terminal modes in order.
 
 The `terminal` entry adds a portable session controller. Its Linux provider
 owns only child processes, PTY I/O, font measurement/rasterization, image

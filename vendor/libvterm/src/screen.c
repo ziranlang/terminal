@@ -41,6 +41,7 @@ struct VTermScreen
 
   unsigned int global_reverse : 1;
   unsigned int reflow : 1;
+  unsigned int scroll_batch : 1;
 
   /* Primary and Altscreen. buffers[1] is lazily allocated as needed */
   ScreenRow *buffers[2];
@@ -955,6 +956,70 @@ static VTermStateCallbacks state_cbs = {
   .sb_clear    = &sb_clear,
 };
 
+/* A run of complete, unwrapped lines at the bottom margin has a single
+ * net scroll. Keep at least one original row: the first line overwrites
+ * the current row and must preserve its suffix, including any wide tail.
+ * The normal scroll code owns history, line info and the newly erased rows. */
+INTERNAL size_t vterm_screen_put_lines(VTermState *state, const char *bytes, size_t len)
+{
+  if(state->callbacks != &state_cbs)
+    return 0;
+  VTermScreen *screen = state->cbdata;
+  if(!screen->scroll_batch || screen->damage_merge != VTERM_DAMAGE_ROW ||
+     screen->buffer != screen->buffers[BUFIDX_PRIMARY] ||
+     state->mode.insert || state->at_phantom || state->cols < 2 ||
+     state->scrollregion_top || SCROLLREGION_BOTTOM(state) != state->rows ||
+     SCROLLREGION_LEFT(state) || SCROLLREGION_RIGHT(state) != state->cols ||
+     state->lineinfo[state->pos.row].doublewidth || state->lineinfo[state->pos.row].doubleheight)
+    return 0;
+
+  int widths[64];
+  int lines = 0;
+  size_t used = 0;
+  while(lines < 64 && lines < screen->rows - 1 && len - used >= 3) {
+    int n = 0;
+    while(n < screen->cols && (size_t)n < len - used) {
+      unsigned char c = bytes[used + n];
+      if(c < 0x20 || c > 0x7e)
+        break;
+      n++;
+    }
+    if(!n || len - used - n < 2 || bytes[used + n] != '\r' || bytes[used + n + 1] != '\n')
+      break;
+    widths[lines++] = n;
+    used += (size_t)n + 2;
+  }
+  if(lines < 2)
+    return 0;
+
+  vterm_state_scroll_lines(state, lines);
+  int top = screen->rows - lines - 1;
+  ScreenCell pen = screen->pen;
+  pen.attrs.protected_cell = state->protected_cell;
+  pen.attrs.dwl = pen.attrs.dhl = 0;
+  pen.hyperlink = state->hyperlink.current;
+  const char *text = bytes;
+  for(int i = 0; i < lines; i++) {
+    int width = widths[i];
+    ScreenCell *cells = screen->buffer[top + i].cells;
+    cells[0] = pen;
+    repeat_cell(cells, width);
+    for(int col = 0; col < width; col++)
+      cells[col].chars[0] = text[col];
+    if(!i && width < screen->cols && cells[width].chars[0] == (uint32_t)-1)
+      clearcell(screen, cells + width);
+    text += width + 2;
+  }
+  /* REP and combining characters can arrive in the next input packet. */
+  state->combine_chars[0] = bytes[used - 3];
+  state->combine_chars[1] = 0;
+  state->combine_width = 1;
+  state->combine_pos = (VTermPos){ state->pos.row, widths[lines - 1] - 1 };
+  state->combine_hyperlink = state->hyperlink.current;
+  damagerect(screen, (VTermRect){ top, screen->rows, 0, screen->cols });
+  return used;
+}
+
 /* A row damage consumer sees one rectangle for a consecutive run. The
  * state machine still records the last glyph and advances the cursor. */
 INTERNAL int vterm_screen_put_ascii(VTermState *state, const uint32_t *text, int count)
@@ -1025,6 +1090,7 @@ static VTermScreen *screen_new(VTerm *vt)
   screen->pen.width = 1;
   screen->global_reverse = false;
   screen->reflow = false;
+  screen->scroll_batch = false;
 
   screen->callbacks = NULL;
   screen->cbdata    = NULL;
@@ -1156,6 +1222,11 @@ VTermScreen *vterm_obtain_screen(VTerm *vt)
   vt->screen = screen;
 
   return screen;
+}
+
+void vterm_screen_enable_scroll_batch(VTermScreen *screen, bool enable)
+{
+  screen->scroll_batch = enable;
 }
 
 void vterm_screen_enable_reflow(VTermScreen *screen, bool reflow)

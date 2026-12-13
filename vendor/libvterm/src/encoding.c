@@ -17,6 +17,12 @@ struct UTF8DecoderData {
   int this_cp;
 };
 
+INTERNAL bool vterm_utf8_pending(const VTermEncodingInstance *encoding)
+{
+  const struct UTF8DecoderData *data = (const void *)encoding->data;
+  return data->bytes_remaining != 0;
+}
+
 static void init_utf8(VTermEncoding *enc, void *data_)
 {
   struct UTF8DecoderData *data = data_;

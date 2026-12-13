@@ -564,6 +564,11 @@ void *vterm_screen_get_unrecognised_fbdata(VTermScreen *screen);
 
 void vterm_screen_enable_reflow(VTermScreen *screen, bool reflow);
 
+/* Coalesce consecutive printable lines at the bottom margin. Opt in only
+ * when the consumer needs final screen damage and scrollback, and does not
+ * rely on a cursor notification for each intermediate CR. */
+void vterm_screen_enable_scroll_batch(VTermScreen *screen, bool enable);
+
 // Back-compat alias for the brief time it was in 0.3-RC1
 #define vterm_screen_set_reflow  vterm_screen_enable_reflow
 

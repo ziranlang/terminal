@@ -215,6 +215,5 @@ bool terminal_draw(Terminal *term, cairo_surface_t *backdrop, int opacity,
   zr_surface_image(term->surface, term->pixels, 1);
   zr_surface_text_close(&text);
   cairo_destroy(draw);
-  term->full_dirty = term->dirty = false;
   return true;
 }

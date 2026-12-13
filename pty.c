@@ -128,7 +128,6 @@ void terminal_resize(Terminal *term, int rows, int columns) {
                            .ws_ypixel = term->height};
     (void)ioctl(term->fd, TIOCSWINSZ, &size);
   }
-  term->dirty = term->full_dirty = true;
 }
 
 void terminal_stop(Terminal *term) {

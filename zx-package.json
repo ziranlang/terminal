@@ -22,9 +22,8 @@
     "include": [
       "commands.h",
       "terminal.h",
-      "vterm.h",
-      "vendor/libvterm",
-      "engine.h"
+      "vendor/libvterm/LICENSE",
+      "vendor/libvterm/REVISION"
     ]
   },
   "assets": [

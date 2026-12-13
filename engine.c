@@ -440,6 +440,7 @@ int terminal_engine_create(int rows, int columns, int history) {
                                       4096);
   vterm_screen_enable_altscreen(engine->screen, 1);
   vterm_screen_enable_reflow(engine->screen, true);
+  vterm_screen_enable_scroll_batch(engine->screen, true);
   vterm_screen_set_damage_merge(engine->screen, VTERM_DAMAGE_ROW);
   vterm_screen_reset(engine->screen, 1);
   engine->cursor_shape = 0;

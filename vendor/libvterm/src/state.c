@@ -157,6 +157,11 @@ static void scroll(VTermState *state, VTermRect rect, int downward, int rightwar
         state->callbacks->moverect, state->callbacks->erase, state->cbdata);
 }
 
+INTERNAL void vterm_state_scroll_lines(VTermState *state, int count)
+{
+  scroll(state, (VTermRect){ 0, state->rows, 0, state->cols }, count, 0);
+}
+
 static void linefeed(VTermState *state)
 {
   if(state->pos.row == SCROLLREGION_BOTTOM(state) - 1) {
@@ -293,6 +298,16 @@ static int on_text(const char bytes[], size_t len, void *user)
    * chunk begins with a high byte, so both paths must share decoder state. */
   if(encoding->enc == state->encoding_utf8.enc)
     encoding = &state->encoding_utf8;
+
+  /* An incomplete character must go through the decoder, even if the next
+   * packet starts with an ASCII byte. Never consume a single-shift mapping. */
+  if(len >= 6 && state->pos.col == 0 && state->pos.row == state->rows - 1 &&
+     !state->gsingle_set && encoding == &state->encoding_utf8 &&
+     state->encoding[state->gl_set].enc == encoding->enc && !vterm_utf8_pending(encoding)) {
+    size_t batch = vterm_screen_put_lines(state, bytes, len);
+    if(batch)
+      return batch;
+  }
 
   (*encoding->enc->decode)(encoding->enc, encoding->data,
       codepoints, &npoints, state->gsingle_set ? 1 : maxpoints,
