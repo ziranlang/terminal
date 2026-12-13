@@ -3,6 +3,9 @@
 
 #include "engine.h"
 #include "vterm.h"
+#include <stdint.h>
+
+#define TERMINAL_ROW_LIMIT 512
 
 // Low-level clients may chain parser callbacks on the engine-owned VT. Cell
 // coordinates are absolute in the active buffer, independently of scrolling.
@@ -10,6 +13,9 @@ VTerm *terminal_engine_vt(int id);
 int terminal_engine_base(int id);
 int terminal_engine_offset(int id);
 int terminal_engine_trimmed(int id);
+// One nonzero version per visible row, stable across whole-row moves and
+// scrollback. Reading these does not consume snapshot or paint damage.
+void terminal_engine_row_versions(int id, uint64_t versions[TERMINAL_ROW_LIMIT]);
 bool terminal_engine_wrapped(int id, int row);
 void terminal_engine_cell(int id, int row, int column, VTermScreenCell *cell);
 zx_value terminal_engine_text(const VTermScreenCell *cell);

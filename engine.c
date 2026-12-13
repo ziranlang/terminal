@@ -9,7 +9,6 @@
 #include <string.h>
 
 #define ENGINE_LIMIT 64
-#define ROW_LIMIT 512
 #define COLUMN_LIMIT 1024
 #define OUTPUT_LIMIT (8 * 1024 * 1024)
 
@@ -24,6 +23,7 @@ typedef struct {
   VTermScreenCell *cells;
   HistoryPen *pen;
   zx_value text;
+  uint64_t version;
   int columns;
   bool wrapped;
 } HistoryRow;
@@ -47,8 +47,11 @@ typedef struct {
   bool resizing, selected, selecting, dragging_thumb, suppress_history;
   int thumb_grab;
   Point anchor, caret;
-  unsigned int dirty[ROW_LIMIT];
+  unsigned int dirty[TERMINAL_ROW_LIMIT];
   bool dirty_any;
+  // Cell versions are independent of viewport damage (cursor, selection, etc.).
+  // Zero means unobserved or modified since the last view read.
+  uint64_t last_version, versions[TERMINAL_ROW_LIMIT];
   char title[512];
   size_t title_length;
   char *links[128];
@@ -62,7 +65,7 @@ typedef struct {
   int paint_width, paint_height, paint_rows, paint_columns, paint_offset, paint_history;
   bool paint_ready, paint_blink, paint_bold, paint_monospace;
   int paint_cw, paint_ch;
-  zx_value painted[ROW_LIMIT];
+  zx_value painted[TERMINAL_ROW_LIMIT];
 } Engine;
 
 static Engine *engines[ENGINE_LIMIT];
@@ -126,22 +129,46 @@ static void mark_rows(Engine *engine, VTermRect rect, bool invalidate) {
   }
 }
 
+static void invalidate_cells(Engine *engine, VTermRect rect) {
+  int start = rect.start_row < 0 ? 0 : rect.start_row;
+  int end = rect.end_row > engine->rows ? engine->rows : rect.end_row;
+  if (engine->last_version && start < end) {
+    memset(engine->versions + start, 0,
+           (size_t)(end - start) * sizeof *engine->versions);
+  }
+}
+
 static int damage(VTermRect rect, void *user) {
+  invalidate_cells(user, rect);
   mark_rows(user, rect, true);
   return 1;
 }
 
 static int move_rect(VTermRect dest, VTermRect source, void *user) {
   Engine *engine = user;
-  engine->pushed_rows = 0;
   int rows = dest.end_row - dest.start_row;
-  bool whole = engine->paint_ready && !engine->offset && !engine->resizing &&
-               dest.start_col == 0 && source.start_col == 0 &&
+  bool whole = !engine->resizing && dest.start_col == 0 && source.start_col == 0 &&
                dest.end_col == engine->columns && source.end_col == engine->columns &&
                dest.start_row >= 0 && source.start_row >= 0 && rows > 0 &&
                rows == source.end_row - source.start_row &&
                dest.end_row <= engine->rows && source.end_row <= engine->rows;
-  if (whole) {
+  if (whole && engine->last_version) {
+    // libvterm pushes history before flushing pending damage on the old
+    // screen. Transfer versions here, after that flush, even for a full ring.
+    int pushed = engine->pushed_rows;
+    for (int i = 0; i < pushed && i < engine->history_count; i++) {
+      int at = (engine->history_start + engine->history_count - 1 - i) %
+               engine->history_capacity;
+      engine->history[at].version = engine->versions[pushed - 1 - i];
+    }
+    memmove(engine->versions + dest.start_row, engine->versions + source.start_row,
+            (size_t)rows * sizeof *engine->versions);
+  } else if (!whole) {
+    invalidate_cells(engine, dest);
+  }
+  engine->pushed_rows = 0;
+  bool reuse_paint = whole && engine->paint_ready && !engine->offset;
+  if (reuse_paint) {
     memmove(engine->painted + dest.start_row, engine->painted + source.start_row,
             (size_t)rows * sizeof *engine->painted);
   }
@@ -157,9 +184,9 @@ static int move_rect(VTermRect dest, VTermRect source, void *user) {
       dest.end_col = source.end_col;
     }
   } else {
-    mark_rows(engine, source, !whole);
+    mark_rows(engine, source, !reuse_paint);
   }
-  mark_rows(engine, dest, !whole);
+  mark_rows(engine, dest, !reuse_paint);
   return 1;
 }
 
@@ -167,9 +194,11 @@ static int move_cursor(VTermPos cursor, VTermPos previous, int visible, void *us
   Engine *engine = user;
   engine->cursor = cursor;
   engine->cursor_visible = visible != 0;
-  damage((VTermRect){previous.row, previous.row + 1, 0, engine->columns}, engine);
+  mark_rows(engine, (VTermRect){previous.row, previous.row + 1, 0, engine->columns},
+            true);
   if (cursor.row != previous.row) {
-    damage((VTermRect){cursor.row, cursor.row + 1, 0, engine->columns}, engine);
+    mark_rows(engine, (VTermRect){cursor.row, cursor.row + 1, 0, engine->columns},
+              true);
   }
   return 1;
 }
@@ -187,6 +216,7 @@ static int property(VTermProp prop, VTermValue *value, void *user) {
     engine->cursor_shape = value->number;
     break;
   case VTERM_PROP_ALTSCREEN:
+    memset(engine->versions, 0, sizeof engine->versions);
     engine->alternate = value->boolean != 0;
     engine->offset = 0;
     engine->selected = engine->selecting = false;
@@ -295,7 +325,7 @@ zx_value terminal_engine_history(int id, int limit) {
   if (!engine || limit < -1 || limit > 100000) {
     return zxv_boolean(false);
   }
-  engine->history_limit = limit < 0 ? INT_MAX - ROW_LIMIT : limit;
+  engine->history_limit = limit < 0 ? INT_MAX - TERMINAL_ROW_LIMIT : limit;
   if (engine->history_capacity > engine->history_limit &&
       !history_capacity(engine, engine->history_limit)) {
     return zxv_boolean(false);
@@ -458,7 +488,7 @@ static const VTermSelectionCallbacks selection_callbacks = {.set = selection_set
                                                             .query = selection_query};
 
 int terminal_engine_create(int rows, int columns, int history) {
-  if (rows < 1 || rows > ROW_LIMIT || columns < 1 || columns > COLUMN_LIMIT ||
+  if (rows < 1 || rows > TERMINAL_ROW_LIMIT || columns < 1 || columns > COLUMN_LIMIT ||
       history < -1 || history > 100000 || next_id == INT_MAX) {
     return 0;
   }
@@ -480,7 +510,7 @@ int terminal_engine_create(int rows, int columns, int history) {
   }
   engine->rows = rows;
   engine->columns = columns;
-  engine->history_limit = history < 0 ? INT_MAX - ROW_LIMIT : history;
+  engine->history_limit = history < 0 ? INT_MAX - TERMINAL_ROW_LIMIT : history;
   engine->vt = vterm_new(rows, columns);
   engine->screen = vterm_obtain_screen(engine->vt);
   engine->state = vterm_obtain_state(engine->vt);
@@ -609,6 +639,7 @@ static void append_lines(Engine *engine, zx_value lines, int first, int end,
     } else {
       count++;
     }
+    row->version = 0;
     row->pen = pen;
     row->text = zxv_get(lines, zxv_number(i));
     row->columns = engine->columns;
@@ -751,7 +782,7 @@ int terminal_engine_feed_octets(int id, zx_value bytes, int budget) {
 
 zx_value terminal_engine_resize(int id, int rows, int columns) {
   Engine *engine = lookup(id);
-  if (!engine || rows < 1 || rows > ROW_LIMIT || columns < 1 ||
+  if (!engine || rows < 1 || rows > TERMINAL_ROW_LIMIT || columns < 1 ||
       columns > COLUMN_LIMIT) {
     return zxv_boolean(false);
   }
@@ -776,6 +807,7 @@ zx_value terminal_engine_resize(int id, int rows, int columns) {
   engine->columns = columns;
   engine->pushed_rows = 0;
   engine->resizing = false;
+  memset(engine->versions, 0, sizeof engine->versions);
   if (!engine->alternate) {
     remember_lines(engine, 0, rows);
   }
@@ -1393,6 +1425,7 @@ zx_value terminal_engine_colors(int id, unsigned foreground, unsigned background
   vterm_color_rgb(&fg, foreground >> 16, foreground >> 8, foreground);
   vterm_color_rgb(&bg, background >> 16, background >> 8, background);
   vterm_screen_set_default_colors(engine->screen, &fg, &bg);
+  memset(engine->versions, 0, sizeof engine->versions);
   vterm_state_set_ambiguous_width(engine->state, zxv_truth(ambiguous));
   all_dirty(engine);
   return zxv_boolean(true);
@@ -1718,6 +1751,30 @@ int terminal_engine_trimmed(int id) {
 int terminal_engine_offset(int id) {
   Engine *engine = lookup(id);
   return engine ? engine->offset : 0;
+}
+
+void terminal_engine_row_versions(int id, uint64_t versions[TERMINAL_ROW_LIMIT]) {
+  Engine *engine = lookup(id);
+  if (!engine) {
+    return;
+  }
+  // Low-level clients can also edit the screen outside terminal_engine_feed.
+  vterm_screen_flush_damage(engine->screen);
+  for (int y = 0; y < engine->rows; y++) {
+    int row = y - engine->offset;
+    uint64_t *version;
+    if (row < 0) {
+      int at = (engine->history_start + engine->history_count + row) %
+               engine->history_capacity;
+      version = &engine->history[at].version;
+    } else {
+      version = &engine->versions[row];
+    }
+    if (!*version) {
+      *version = ++engine->last_version;
+    }
+    versions[y] = *version;
+  }
 }
 
 bool terminal_engine_wrapped(int id, int row) {
