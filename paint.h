@@ -166,10 +166,11 @@ static const VTermScreenCell *paint_row(Engine *engine, int row,
   int at =
       (engine->history_start + engine->history_count + row) % engine->history_capacity;
   const HistoryRow *line = &engine->history[at];
-  if (line->columns >= engine->columns) {
+  if (!line->pen && line->columns >= engine->columns) {
     return line->cells;
   }
-  memcpy(buffer, line->cells, (size_t)line->columns * sizeof *buffer);
+  copy_history(line, buffer,
+               line->columns < engine->columns ? line->columns : engine->columns);
   for (int col = line->columns; col < engine->columns; col++) {
     get_cell(engine, (Point){row, col}, &buffer[col]);
   }
@@ -258,6 +259,21 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       copy_commands(commands, engine->painted[row], 0, row * ch);
       engine->dirty[row] = false;
       continue;
+    }
+    if (reusable && !full && paint.monospace && zxv_is_string(engine->painted[row])) {
+      zx_value line = engine->painted[row];
+      VTermScreenCell first;
+      if (zxv_length(line) >= 2 &&
+          vterm_screen_get_cell(engine->screen, (VTermPos){row, 0}, &first) &&
+          VTERM_COLOR_IS_DEFAULT_BG(&first.bg) &&
+          paint_plain(engine, &first, row, 0, -1)) {
+        paint_command(commands, TERMINAL_PAINT_TEXT, 6, 4 + row * ch,
+                      (int)zxv_length(line) * cw, ch, rgb(engine, &first.fg),
+                      first.attrs.bold && paint.bold ? 700 : 400, first.attrs.italic,
+                      line);
+        engine->dirty[row] = false;
+        continue;
+      }
     }
     size_t first = (size_t)zxv_length(commands);
     const VTermScreenCell *cells = paint_row(engine, row - engine->offset, buffer);

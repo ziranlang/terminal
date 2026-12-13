@@ -7,6 +7,8 @@
 int terminal_engine_create(int rows, int columns, int history);
 void terminal_engine_close(int id);
 zx_value terminal_engine_feed(int id, zx_value bytes);
+// Private transport. Each string code unit holds one raw PTY byte.
+int terminal_engine_feed_octets(int id, zx_value bytes, int budget);
 zx_value terminal_engine_resize(int id, int rows, int columns);
 zx_value terminal_engine_snapshot(int id);
 zx_value terminal_engine_changes(int id);

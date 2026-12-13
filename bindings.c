@@ -290,10 +290,14 @@ static ZxValue transport(ZxRuntime *r, const ZxValue *args, size_t count) {
                       : TERMINAL_TRANSFER_LIMIT;
     GByteArray *bytes = terminal_read(term, (size_t)limit);
     ZxValue result = zx_object(r, NULL, NULL, 0);
-    ZxValue payload = zx_array(r, NULL, 0);
+    // Use one string code unit per octet. The ZX parser owns decoding across
+    // read boundaries, including split UTF-8, escape sequences and NULs.
+    uint16_t *units = g_new(uint16_t, bytes->len + 1);
     for (guint i = 0; i < bytes->len; i++) {
-      zx_set(r, payload, zx_number(i), zx_number(bytes->data[i]));
+      units[i] = bytes->data[i];
     }
+    ZxValue payload = zx_string(r, units, bytes->len);
+    g_free(units);
     zx_set(r, result, zx_utf8(r, "bytes"), payload);
     zx_set(r, result, zx_utf8(r, "status"), zx_number(term->status));
     zx_set(r, result, zx_utf8(r, "writable"), zx_boolean(term->fd >= 0));

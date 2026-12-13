@@ -359,6 +359,11 @@ static int moverect_user(VTermRect dest, VTermRect src, void *user)
   return 1;
 }
 
+static ScreenCell erased_cell(const VTermScreen *screen)
+{
+  return (ScreenCell){ .width = 1, .fg = screen->pen.fg, .bg = screen->pen.bg };
+}
+
 static int erase_internal(VTermRect rect, int selective, void *user)
 {
   VTermScreen *screen = user;
@@ -369,7 +374,7 @@ static int erase_internal(VTermRect rect, int selective, void *user)
     if(!selective && rect.start_col == 0 && rect.end_col == screen->cols)
       screen->buffer[row].has_wide = false;
 
-    ScreenCell blank = { .width = 1, .fg = screen->pen.fg, .bg = screen->pen.bg };
+    ScreenCell blank = erased_cell(screen);
     blank.attrs.dwl = info->doublewidth;
     blank.attrs.dhl = info->doubleheight;
 
@@ -956,6 +961,41 @@ static VTermStateCallbacks state_cbs = {
   .sb_clear    = &sb_clear,
 };
 
+static bool can_batch_lines(const VTermScreen *screen, const VTermState *state)
+{
+  return screen->scroll_batch && screen->damage_merge == VTERM_DAMAGE_ROW &&
+         screen->buffer == screen->buffers[BUFIDX_PRIMARY] &&
+         !state->mode.insert && !state->at_phantom && state->cols >= 2 &&
+         !state->scrollregion_top && SCROLLREGION_BOTTOM(state) == state->rows &&
+         !SCROLLREGION_LEFT(state) && SCROLLREGION_RIGHT(state) == state->cols &&
+         !state->lineinfo[state->pos.row].doublewidth && !state->lineinfo[state->pos.row].doubleheight;
+}
+
+static ScreenCell line_pen(const VTermScreen *screen, const VTermState *state)
+{
+  ScreenCell pen = screen->pen;
+  pen.attrs.protected_cell = state->protected_cell;
+  pen.attrs.dwl = pen.attrs.dhl = 0;
+  pen.hyperlink = state->hyperlink.current;
+  return pen;
+}
+
+bool vterm_screen_get_scroll_cells(const VTermScreen *screen, VTermScreenCell *printed, VTermScreenCell *blank)
+{
+  const VTermState *state = screen->state;
+  const VTerm *vt = screen->vt;
+  if(!printed || !blank || state->callbacks != &state_cbs || screen->global_reverse ||
+     screen->rows < 2 || state->pos.row != screen->rows - 1 || state->pos.col != 0 ||
+     vt->parser.state != NORMAL || vt->parser.in_esc || !vt->mode.utf8 || state->gsingle_set ||
+     state->encoding[state->gl_set].enc != state->encoding_utf8.enc ||
+     vterm_utf8_pending(&state->encoding_utf8) || !can_batch_lines(screen, state))
+    return false;
+
+  *printed = line_pen(screen, state);
+  *blank = erased_cell(screen);
+  return true;
+}
+
 /* A run of complete, unwrapped lines at the bottom margin has a single
  * net scroll. Keep at least one original row: the first line overwrites
  * the current row and must preserve its suffix, including any wide tail.
@@ -965,12 +1005,7 @@ INTERNAL size_t vterm_screen_put_lines(VTermState *state, const char *bytes, siz
   if(state->callbacks != &state_cbs)
     return 0;
   VTermScreen *screen = state->cbdata;
-  if(!screen->scroll_batch || screen->damage_merge != VTERM_DAMAGE_ROW ||
-     screen->buffer != screen->buffers[BUFIDX_PRIMARY] ||
-     state->mode.insert || state->at_phantom || state->cols < 2 ||
-     state->scrollregion_top || SCROLLREGION_BOTTOM(state) != state->rows ||
-     SCROLLREGION_LEFT(state) || SCROLLREGION_RIGHT(state) != state->cols ||
-     state->lineinfo[state->pos.row].doublewidth || state->lineinfo[state->pos.row].doubleheight)
+  if(!can_batch_lines(screen, state))
     return 0;
 
   int widths[64];
@@ -994,10 +1029,7 @@ INTERNAL size_t vterm_screen_put_lines(VTermState *state, const char *bytes, siz
 
   vterm_state_scroll_lines(state, lines);
   int top = screen->rows - lines - 1;
-  ScreenCell pen = screen->pen;
-  pen.attrs.protected_cell = state->protected_cell;
-  pen.attrs.dwl = pen.attrs.dhl = 0;
-  pen.hyperlink = state->hyperlink.current;
+  ScreenCell pen = line_pen(screen, state);
   const char *text = bytes;
   for(int i = 0; i < lines; i++) {
     int width = widths[i];

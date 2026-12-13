@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pty.h>
 #include <signal.h>
 #include <stdio.h>
@@ -86,18 +87,34 @@ char *terminal_cwd(Terminal *term) {
 GByteArray *terminal_read(Terminal *term, size_t limit) {
   GByteArray *incoming = g_byte_array_new();
   flush_output(term);
-  // Bound each turn so high-volume output does not starve input or other tabs.
-  for (int batch = 0; term->fd >= 0 && incoming->len < limit && batch < 8; batch++) {
+  // A writer may be rescheduled between PTY pages. Only a bulk transfer
+  // gets a short coalescing window. Idle polls and key echoes never wait.
+  gint64 deadline = 0;
+  for (int batch = 0; term->fd >= 0 && incoming->len < limit && batch < 32; batch++) {
     char bytes[8192];
     size_t remaining = limit - incoming->len;
     ssize_t length = read(term->fd, bytes, MIN(sizeof bytes, remaining));
     if (length > 0) {
       g_byte_array_append(incoming, (const guint8 *)bytes, length);
-    } else if (length >= 0 || errno != EINTR) {
-      if (!length || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-        close(term->fd);
-        term->fd = -1;
+    } else if (length < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      if (incoming->len < 4096) {
+        break;
       }
+      gint64 now = g_get_monotonic_time();
+      if (!deadline) {
+        deadline = now + 500;
+      }
+      if (now >= deadline) {
+        break;
+      }
+      struct pollfd page = {.fd = term->fd, .events = POLLIN};
+      struct timespec wait = {.tv_nsec = (deadline - now) * 1000};
+      if (ppoll(&page, 1, &wait, NULL) <= 0) {
+        break;
+      }
+    } else if (!length || errno != EINTR) {
+      close(term->fd);
+      term->fd = -1;
       break;
     }
   }

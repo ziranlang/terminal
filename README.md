@@ -6,7 +6,7 @@ history, input modes, selection and Find into a display-free image with no
 services or native bindings. The same image replays identically on the native
 runner and in the browser.
 
-<img src="docs/pipeline.svg" width="720" alt="Terminal pipeline: shell writes the PTY, pty.c feeds the ZX VT engine built from libvterm 366ae10 at package pin 471d8d1e, paint produces drawing commands, draw.c rasterizes on the desktop surface">
+<img src="docs/pipeline.svg" width="720" alt="The shell writes to a PTY. The portable ZX engine reads the bytes and generates drawing commands for the desktop surface.">
 
 | Entry | Role |
 | --- | --- |
@@ -14,12 +14,14 @@ runner and in the browser.
 | `terminal` | Portable session controller; its Linux provider owns only child processes, PTY I/O, font metrics/rasterization, image storage, config and clipboard |
 | `view` | Typed `TerminalView` TSX component: polls, resizes, paints, routes input |
 
-For bursts of plain text at the bottom of the screen the engine scrolls
-complete CRLF-terminated lines together; incomplete lines, Unicode, control
-sequences and mode changes still process in order. `paint` resolves cell
-colors, selection, cursor shape/blink, glyph runs, scrollbars and damage
-clips. Complex cells keep individual clips and Pango shaping; plain
-fixed-pitch text is batched. An unchanged frame keeps its image handle.
+During a burst of PTY output the ZX engine keeps complete, unwrapped ASCII
+lines that scroll out of view as text with shared formatting. Find and Copy
+can read that text directly. The VT parser handles the first partial line,
+the final screenful, Unicode, control sequences and mode changes in order.
+Resizing or scrolling back expands the stored lines with their original
+colors and links. `paint` groups fixed-pitch text into runs and preserves
+individual clips and Pango shaping for complex glyphs. An unchanged frame
+keeps its image handle.
 
 | Entry / operation | Native Linux | Browser |
 | --- | --- | --- |
@@ -99,10 +101,9 @@ Pending writes survive backpressure and are retried; closing cancels queued
 I/O.
 
 `profile` sets font, colors, history, bold and cursor appearance. `frame`
-resizes the model and PTY and returns an image handle. When consecutive PTY
-reads fill the byte budget, updates group for up to 80 ms after a draw while
-input and replies continue; short reads, exit, resize and profile changes end
-the wait. Terminal palette colors are independent of system styling around
+resizes the model and PTY and returns an image handle. During sustained output,
+updates group for up to 80 ms after a draw while input and replies continue.
+Idle reads, exit, resize and profile changes end the wait. Terminal palette colors are independent of system styling around
 the view.
 
 `TerminalView` takes `session={{pool,id}}` (or a getter), an `id`, CSS
@@ -120,17 +121,22 @@ uses only the public entries.
 
 The value service is `terminal`; command IDs 0–8 and session identifiers are
 preserved. Transport command 9 carries `[9,pool,id,version,operation,args]`
-with version 2: bounded read (0), write (1), resize (2), font metrics (3),
-changed-cell drawing (4), clipboard read (5). Draw takes width, height and a
-drawing-command batch; measure also reports fixed-pitch. Unknown versions,
+at version 3. Operations include bounded read (0), write (1), resize (2),
+font metrics (3), changed-cell drawing (4) and clipboard read (5). Draw
+takes width, height and a batch of drawing commands. Measure reports whether
+the font has a fixed pitch. Unknown versions,
 unknown operation codes and malformed payloads throw.
 
 Read accepts `[]` for up to 65,536 bytes or `[limit]` for 1–65,536 and returns
-`{bytes,status,writable,pending}`. The controller starts at 256 bytes and
-adjusts between 64 and 4,096 by feed time; excess stays in the PTY and exit
-reports after draining. A write returns `false` rather than accepting a
-partial batch; PTY descriptors are nonblocking and close-on-exec. Native code
-reaps the child; ZX owns its engine and model.
+`{bytes,status,writable,pending}`. Each code unit of the `bytes` string
+holds one raw byte (0–255), including NUL. Only the ZX parser decodes UTF-8.
+For bulk output the Linux provider can collect adjacent PTY reads for up to
+half a millisecond. The controller processes complete plain lines in batches
+and adapts the parser budget for other output between 64 and 4,096 bytes.
+It retains the unread suffix and reports exit after draining it. Write still
+accepts an array of bytes and returns `false` if it cannot queue the entire
+batch. PTY descriptors are nonblocking and close-on-exec. Native code reaps
+the child. ZX owns the engine and model.
 
 Configuration is `$XDG_CONFIG_HOME/terminal/config`, session state
 `$XDG_STATE_HOME/terminal/session`, standard home defaults. Both are UTF-8,

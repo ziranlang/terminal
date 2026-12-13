@@ -169,7 +169,8 @@ zx_value terminal_open_session(zx_value pool, zx_value shell, zx_value cwd,
   field(entry, "id", id);
   field(entry, "engine", zxv_number(engine));
   field(entry, "pending", zxv_array());
-  field(entry, "readLimit", zxv_number(256));
+  field(entry, "readLimit", zxv_number(1024));
+  field(entry, "incoming", zxv_null());
   field(entry, "title", zxv_string(""));
   field(entry, "cellWidth", zxv_number(0));
   field(entry, "cellHeight", zxv_number(0));
@@ -216,32 +217,57 @@ zx_value terminal_poll(zx_value pool, zx_value id) {
     return zxv_null();
   }
   flush(pool, id, entry);
-  zx_value limit = property(entry, "readLimit");
-  zx_value read = transport(pool, id, TERMINAL_IO_READ, &limit, 1);
-  if (zxv_equal(read, zxv_null())) {
-    return read;
-  }
-  field(entry, "writable", property(read, "writable"));
-  zx_value bytes = property(read, "bytes");
-  int length = (int)zxv_length(bytes);
   int engine = engine_id(entry);
   zx_value clipboard = zxv_null();
-  int budget = (int)zxv_as_number(limit);
-  field(entry, "saturated",
-        zxv_boolean(length == budget && numeric(read, "status") < 0));
-  if (length) {
-    double start = zxv_now();
-    if (!zxv_truth(terminal_engine_feed(engine, bytes))) {
+  zx_value read = property(entry, "incoming");
+  int budget = numeric(entry, "readLimit");
+  int total = 0;
+  bool pending = false;
+  double start = zxv_now();
+  // One bounded transport packet may contain thousands of complete lines or
+  // expensive interactive control sequences. Time-slice the latter in ZX and
+  // keep the exit status with the unread suffix until it has been consumed.
+  for (int batch = 0; batch < 4; batch++) {
+    if (zxv_equal(read, zxv_null())) {
+      read = transport(pool, id, TERMINAL_IO_READ, NULL, 0);
+      if (zxv_equal(read, zxv_null())) {
+        return read;
+      }
+      field(entry, "writable", property(read, "writable"));
+    }
+    zx_value bytes = property(read, "bytes");
+    int length = (int)zxv_length(bytes);
+    if (!length) {
+      break;
+    }
+    double before = zxv_now();
+    int used = terminal_engine_feed_octets(engine, bytes, budget);
+    if (!used) {
       zxv_throw(zxv_string("Terminal engine could not consume PTY output"));
     }
-    // Target one frame of work. Only grow on a full read, so idle polls and
-    // short echoes cannot train a slow session to request a large burst.
-    double elapsed = zxv_now() - start;
-    if (elapsed > 36 && budget > 64) {
-      field(entry, "readLimit", zxv_number(budget / 2));
-    } else if (length == budget && elapsed >= 0 && elapsed < 14 && budget < 4096) {
-      field(entry, "readLimit", zxv_number(budget * 2));
+    total += used;
+    double now = zxv_now();
+    if (used <= budget && now - before > 32 && budget > 64) {
+      budget /= 2;
+    } else if (used == budget && now - before < 12 && budget < 4096) {
+      budget *= 2;
     }
+    if (used < length) {
+      field(read, "bytes", zxv_method1(bytes, "slice", zxv_number(used)));
+      pending = true;
+      break;
+    }
+    if (length < 4096 || numeric(read, "status") >= 0 ||
+        total >= TERMINAL_TRANSFER_LIMIT || now - start >= 12 || batch == 3) {
+      break;
+    }
+    read = zxv_null();
+  }
+  field(entry, "incoming", pending ? read : zxv_null());
+  field(entry, "readLimit", zxv_number(budget));
+  field(entry, "saturated",
+        zxv_boolean(pending || (total >= 4096 && numeric(read, "status") < 0)));
+  if (total) {
     flush(pool, id, entry);
     zx_value info = terminal_engine_info(engine);
     field(entry, "title", property(info, "title"));
@@ -258,7 +284,7 @@ zx_value terminal_poll(zx_value pool, zx_value id) {
   }
   zx_value result = zxv_object();
   field(result, "title", property(entry, "title"));
-  field(result, "status", property(read, "status"));
+  field(result, "status", pending ? zxv_number(-1) : property(read, "status"));
   field(result, "clipboard", clipboard);
   return result;
 }

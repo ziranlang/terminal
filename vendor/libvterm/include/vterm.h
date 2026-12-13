@@ -569,6 +569,12 @@ void vterm_screen_enable_reflow(VTermScreen *screen, bool reflow);
  * rely on a cursor notification for each intermediate CR. */
 void vterm_screen_enable_scroll_batch(VTermScreen *screen, bool enable);
 
+/* Get the printed and erased cell templates for full-width primary-screen
+ * scrolling. Only valid at the start of the last row between UTF-8 characters.
+ * The caller must supply complete, unwrapped printable ASCII lines ending in
+ * CR LF, and leave the last screenful to the parser to preserve its state. */
+bool vterm_screen_get_scroll_cells(const VTermScreen *screen, VTermScreenCell *printed, VTermScreenCell *blank);
+
 // Back-compat alias for the brief time it was in 0.3-RC1
 #define vterm_screen_set_reflow  vterm_screen_enable_reflow
 

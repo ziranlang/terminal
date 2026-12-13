@@ -13,8 +13,17 @@
 #define COLUMN_LIMIT 1024
 #define OUTPUT_LIMIT (8 * 1024 * 1024)
 
+// A stream of short, unwrapped lines shares one pair of cell templates.
+// Materialize individual cells only when history becomes visible or is read.
+typedef struct {
+  int refs;
+  VTermScreenCell printed, blank;
+} HistoryPen;
+
 typedef struct {
   VTermScreenCell *cells;
+  HistoryPen *pen;
+  zx_value text;
   int columns;
   bool wrapped;
 } HistoryRow;
@@ -205,12 +214,46 @@ static int property(VTermProp prop, VTermValue *value, void *user) {
   return 1;
 }
 
+static void release_row(HistoryRow *row) {
+  if (row->pen) {
+    if (!--row->pen->refs) {
+      free(row->pen);
+    }
+    row->pen = NULL;
+    row->text = zxv_null();
+  } else {
+    free(row->cells);
+    row->cells = NULL;
+  }
+}
+
+static void read_history_cell(const HistoryRow *row, int column,
+                              VTermScreenCell *cell) {
+  if (!row->pen) {
+    *cell = row->cells[column];
+  } else if (column < zxv_length(row->text)) {
+    *cell = row->pen->printed;
+    cell->chars[0] = (uint32_t)zxv_char_code(row->text, column);
+  } else {
+    *cell = row->pen->blank;
+  }
+}
+
+static void copy_history(const HistoryRow *row, VTermScreenCell *cells, int count) {
+  if (!row->pen) {
+    memcpy(cells, row->cells, (size_t)count * sizeof *cells);
+    return;
+  }
+  for (int i = 0; i < count; i++) {
+    read_history_cell(row, i, &cells[i]);
+  }
+}
+
 static int clear_history(void *user) {
   Engine *engine = user;
   for (int i = 0; i < engine->history_count; i++) {
     int at = (engine->history_start + i) % engine->history_capacity;
-    free(engine->history[at].cells);
-    engine->history[at].cells = NULL;
+    release_row(&engine->history[at]);
   }
   engine->history_start = engine->history_count = engine->offset = 0;
   engine->selected = engine->selecting = false;
@@ -229,7 +272,7 @@ static bool history_capacity(Engine *engine, int capacity) {
     HistoryRow *row =
         &engine->history[(engine->history_start + i) % engine->history_capacity];
     if (i < drop) {
-      free(row->cells);
+      release_row(row);
     } else {
       replacement[i - drop] = *row;
     }
@@ -277,7 +320,7 @@ static int push_line(int columns, const VTermScreenCell *cells, void *user) {
     return 0;
   }
   if (engine->history_count == engine->history_limit) {
-    free(engine->history[engine->history_start].cells);
+    release_row(&engine->history[engine->history_start]);
     engine->history_start = (engine->history_start + 1) % engine->history_capacity;
     engine->history_count--;
   }
@@ -294,7 +337,8 @@ static int push_line(int columns, const VTermScreenCell *cells, void *user) {
   bool wrapped = engine->pushed_rows < engine->rows &&
                  engine->lines[engine->pushed_rows].continuation;
   engine->pushed_rows++;
-  engine->history[at] = (HistoryRow){copy, columns, wrapped};
+  engine->history[at] =
+      (HistoryRow){.cells = copy, .columns = columns, .wrapped = wrapped};
   engine->history_count++;
   if (engine->offset && engine->offset < engine->history_count) {
     engine->offset++;
@@ -313,7 +357,7 @@ static int pop_line(int columns, VTermScreenCell *cells, void *user) {
   int at = (engine->history_start + --engine->history_count) % engine->history_capacity;
   HistoryRow *row = &engine->history[at];
   int count = columns < row->columns ? columns : row->columns;
-  memcpy(cells, row->cells, (size_t)count * sizeof *cells);
+  copy_history(row, cells, count);
   for (int i = count; i < columns; i++) {
     cells[i] = (VTermScreenCell){.width = 1};
     vterm_state_get_default_colors(engine->state, &cells[i].fg, &cells[i].bg);
@@ -321,8 +365,7 @@ static int pop_line(int columns, VTermScreenCell *cells, void *user) {
   if (count && cells[count - 1].width == 2) {
     cells[count - 1].width = 1;
   }
-  free(row->cells);
-  row->cells = NULL;
+  release_row(row);
   if (engine->offset > engine->history_count) {
     engine->offset = engine->history_count;
   }
@@ -517,6 +560,186 @@ zx_value terminal_engine_feed(int id, zx_value bytes) {
   return zxv_boolean(used == length && !engine->failed);
 }
 
+// The parser has already scrolled out the original viewport. Insert only
+// complete lines that were printed on blank rows and then fully displaced.
+static void append_lines(Engine *engine, zx_value lines, int first, int end,
+                         HistoryPen *pen) {
+  int added = end - first;
+  if (engine->selected || engine->selecting) {
+    engine->anchor.row -= added;
+    engine->caret.row -= added;
+  }
+  int limit = engine->history_limit;
+  if (!limit) {
+    free(pen);
+    return;
+  }
+  int count = engine->history_count;
+  int needed = added > limit - count ? limit : count + added;
+  if (needed > engine->history_capacity) {
+    long long capacity =
+        engine->history_capacity ? (long long)engine->history_capacity * 2 : 64;
+    if (capacity < needed) {
+      capacity = needed;
+    }
+    if (!history_capacity(engine, capacity > limit ? limit : (int)capacity)) {
+      free(pen);
+      return;
+    }
+  }
+  // Discard superseded input before touching the ring, even for tiny limits.
+  if (added > limit) {
+    first = end - limit;
+  }
+  pen->refs = end - first;
+  int at = (engine->history_start + count) % engine->history_capacity;
+  for (int i = first; i < end; i++) {
+    HistoryRow *row = &engine->history[at];
+    if (count == limit) {
+      release_row(row);
+    } else {
+      count++;
+    }
+    row->pen = pen;
+    row->text = zxv_get(lines, zxv_number(i));
+    row->columns = engine->columns;
+    row->wrapped = false;
+    if (++at == engine->history_capacity) {
+      at = 0;
+    }
+  }
+  engine->history_count = count;
+  if (count == limit) {
+    engine->history_start = at;
+  }
+  if (engine->offset) {
+    engine->offset = added > count - engine->offset ? count : engine->offset + added;
+    all_dirty(engine);
+  }
+}
+
+static bool parse_octets(Engine *engine, zx_value bytes, int start, int end) {
+  int length = end - start;
+  char *buffer = malloc((size_t)length);
+  if (!buffer) {
+    return false;
+  }
+  for (int i = 0; i < length; i++) {
+    buffer[i] = (char)zxv_char_code(bytes, start + i);
+  }
+  size_t used = vterm_input_write(engine->vt, buffer, (size_t)length);
+  free(buffer);
+  return used == (size_t)length && !engine->failed;
+}
+
+// Keep the prefix (including any partial line) and final screenful in the
+// VT parser. These displace every old row in order, initialize a blank bottom
+// row, and determine the final pen, cursor, REP glyph and damage. Only the
+// intervening, fully displaced ASCII rows can go straight to scrollback.
+static int scroll_octets(Engine *engine, zx_value bytes, int budget) {
+  if (engine->rows < 2 || engine->alternate) {
+    return 0;
+  }
+  zx_value lines = zxv_method1(bytes, "split", zxv_string("\r\n"));
+  int complete = (int)zxv_length(lines) - 1;
+  int first = engine->rows - engine->cursor.row;
+  int end = complete - (engine->rows - 1);
+  if (end <= first + 1) {
+    return 0;
+  }
+  int prefix = 0, tail = 0, consumed = 0;
+  zx_value last = zxv_null();
+  for (int i = 0; i < complete; i++) {
+    zx_value line = zxv_get(lines, zxv_number(i));
+    int width = (int)zxv_length(line);
+    if (i == first) {
+      prefix = consumed;
+    }
+    if (i == end) {
+      tail = consumed;
+    }
+    consumed += width + 2;
+    if (i < first) {
+      if (consumed > budget) {
+        return 0;
+      }
+      continue;
+    }
+    if (!width || width > engine->columns) {
+      return 0;
+    }
+    if (!zxv_equal(line, last)) {
+      for (int col = 0; col < width; col++) {
+        int c = (int)zxv_char_code(line, col);
+        if (c < 32 || c > 126) {
+          return 0;
+        }
+      }
+      last = line;
+    }
+  }
+  if (!parse_octets(engine, bytes, 0, prefix)) {
+    return -1;
+  }
+  HistoryPen *pen = malloc(sizeof *pen);
+  if (!pen) {
+    return -1;
+  }
+  if (!vterm_screen_get_scroll_cells(engine->screen, &pen->printed, &pen->blank)) {
+    free(pen);
+    int count = (int)zxv_length(bytes);
+    if (count > budget) {
+      count = budget;
+    }
+    if (count > prefix && !parse_octets(engine, bytes, prefix, count)) {
+      return -1;
+    }
+    return count;
+  }
+  // Cursor movement in the prefix could have left a pre-existing suffix on
+  // the bottom row. Print one validated line there before assuming erasure.
+  int next = prefix + (int)zxv_length(zxv_get(lines, zxv_number(first))) + 2;
+  if (!parse_octets(engine, bytes, prefix, next) ||
+      !parse_octets(engine, bytes, tail, consumed)) {
+    free(pen);
+    return -1;
+  }
+  // Keep the validated text for a single fixed-pitch run on each visible
+  // line. Flush before filling the row cache so subsequent damage, including
+  // a partial suffix from this packet, invalidates it in the usual way.
+  if (engine->paint_ready && !engine->offset && engine->paint_monospace &&
+      VTERM_COLOR_IS_DEFAULT_BG(&pen->blank.bg)) {
+    vterm_screen_flush_damage(engine->screen);
+    for (int i = end; i < complete; i++) {
+      engine->painted[i - end] = zxv_get(lines, zxv_number(i));
+    }
+  }
+  append_lines(engine, lines, first + 1, end, pen);
+  return consumed;
+}
+
+int terminal_engine_feed_octets(int id, zx_value bytes, int budget) {
+  Engine *engine = lookup(id);
+  if (!engine || engine->failed || budget < 1 || !zxv_is_string(bytes) ||
+      zxv_length(bytes) > 65536) {
+    return 0;
+  }
+  int length = (int)zxv_length(bytes);
+  int used = length >= 512 ? scroll_octets(engine, bytes, budget) : 0;
+  if (used < 0) {
+    return 0;
+  }
+  if (!used || length - used <= budget) {
+    int end = length - used > budget ? used + budget : length;
+    if (end > used && !parse_octets(engine, bytes, used, end)) {
+      return 0;
+    }
+    used = end;
+  }
+  vterm_screen_flush_damage(engine->screen);
+  return engine->failed ? 0 : used;
+}
+
 zx_value terminal_engine_resize(int id, int rows, int columns) {
   Engine *engine = lookup(id);
   if (!engine || rows < 1 || rows > ROW_LIMIT || columns < 1 ||
@@ -610,7 +833,7 @@ static void get_cell(Engine *engine, Point point, VTermScreenCell *cell) {
              engine->history_capacity;
     HistoryRow *row = &engine->history[at];
     if (point.column < row->columns) {
-      *cell = row->cells[point.column];
+      read_history_cell(row, point.column, cell);
       return;
     }
   }
@@ -833,20 +1056,19 @@ zx_value terminal_engine_paste(int id, zx_value bytes) {
   return zxv_boolean(!engine->failed);
 }
 
-static int row_width(Engine *engine, int row) {
-  if (row >= 0) {
-    return engine->columns;
-  }
+static const HistoryRow *history_row(const Engine *engine, int row) {
   int at =
       (engine->history_start + engine->history_count + row) % engine->history_capacity;
-  return engine->history[at].columns;
+  return &engine->history[at];
+}
+
+static int row_width(Engine *engine, int row) {
+  return row >= 0 ? engine->columns : history_row(engine, row)->columns;
 }
 
 static bool continued(Engine *engine, int row) {
   if (row < 0) {
-    int at = (engine->history_start + engine->history_count + row) %
-             engine->history_capacity;
-    return engine->history[at].wrapped;
+    return history_row(engine, row)->wrapped;
   }
   const VTermLineInfo *info = vterm_state_get_lineinfo(engine->state, row);
   return info && info->continuation;
@@ -963,41 +1185,76 @@ zx_value terminal_engine_select(int id, int row, int column, int mode) {
   return zxv_boolean(true);
 }
 
+// In an ASCII row string indices are already terminal columns. Rich rows
+// still need the per-cell mapping for wide glyphs, combining marks and case
+// conversions that change the number of UTF-16 code units.
+static zx_value ascii_history(const Engine *engine, int row) {
+  if (row >= 0) {
+    return zxv_null();
+  }
+  const HistoryRow *line = history_row(engine, row);
+  if (line->pen) {
+    return line->text;
+  }
+  zx_value text = zxv_string("");
+  for (int i = 0; i < line->columns; i++) {
+    const VTermScreenCell *cell = &line->cells[i];
+    uint32_t c = cell->chars[0];
+    if (c > 127 || cell->chars[1]) {
+      return zxv_null();
+    }
+    text = zxv_concat(text, zxv_char(c ? c : ' '));
+  }
+  return text;
+}
+
 zx_value terminal_engine_selection(int id) {
   Engine *engine = lookup(id);
-  zx_value text = zxv_string("");
   if (!engine || !engine->selected) {
-    return text;
+    return zxv_string("");
   }
   Point first, last;
   ordered(engine, &first, &last);
   int start = first.row < -engine->history_count ? -engine->history_count : first.row;
+  zx_value lines = zxv_array();
   for (int row = start; row <= last.row && row < engine->rows; row++) {
-    zx_value line = zxv_string("");
+    int begin = row == first.row ? first.column : 0;
     int end = row_width(engine, row);
     if (row == last.row && last.column + 1 < end) {
       end = last.column + 1;
     }
-    for (int column = row == first.row ? first.column : 0; column < end; column++) {
-      VTermScreenCell cell;
-      get_cell(engine, (Point){row, column}, &cell);
-      line = zxv_concat(line, cell_text(&cell));
-    }
-    if (row < last.row && continued(engine, row + 1)) {
-      text = zxv_concat(text, line);
+    bool wrapped = row < last.row && continued(engine, row + 1);
+    zx_value line = ascii_history(engine, row);
+    if (zxv_is_string(line)) {
+      if (wrapped) {
+        line = zxv_method1(line, "padEnd", zxv_number(end));
+      }
+      if (begin || end < zxv_length(line)) {
+        line = zxv_method2(line, "slice", zxv_number(begin), zxv_number(end));
+      }
     } else {
+      line = zxv_string("");
+      for (int column = begin; column < end; column++) {
+        VTermScreenCell cell;
+        get_cell(engine, (Point){row, column}, &cell);
+        line = zxv_concat(line, cell_text(&cell));
+      }
+    }
+    if (!wrapped) {
       size_t length = (size_t)zxv_length(line);
       while (length && zxv_char_code(line, length - 1) == ' ') {
         length--;
       }
-      text = zxv_concat(text,
-                        zxv_method2(line, "slice", zxv_number(0), zxv_number(length)));
+      if (length < zxv_length(line)) {
+        line = zxv_method2(line, "slice", zxv_number(0), zxv_number(length));
+      }
       if (row < last.row) {
-        text = zxv_concat(text, zxv_string("\n"));
+        line = zxv_concat(line, zxv_string("\n"));
       }
     }
+    zxv_set(lines, zxv_number(row - start), line);
   }
-  return text;
+  return zxv_method1(lines, "join", zxv_string(""));
 }
 
 zx_value terminal_engine_find(int id, zx_value query, int direction) {
@@ -1017,30 +1274,45 @@ zx_value terminal_engine_find(int id, zx_value query, int direction) {
               (int)(((long long)origin - oldest + (long long)step * direction) % count +
                     count) %
                   count;
-    zx_value text = zxv_string("");
-    zx_value columns = zxv_array();
-    for (int column = 0; column < row_width(engine, row); column++) {
-      VTermScreenCell cell;
-      get_cell(engine, (Point){row, column}, &cell);
-      zx_value part = cell_text(&cell);
-      if (!sensitive) {
-        part = zxv_method0(part, "toLowerCase");
+    zx_value text = ascii_history(engine, row);
+    zx_value columns = zxv_null();
+    int width = row_width(engine, row);
+    if (zxv_is_string(text)) {
+      if (zxv_char_code(needle, zxv_length(needle) - 1) == ' ') {
+        text = zxv_method1(text, "padEnd", zxv_number(width));
       }
-      size_t start = (size_t)zxv_length(text);
-      text = zxv_concat(text, part);
-      for (size_t at = start; at < zxv_length(text); at++) {
-        zxv_set(columns, zxv_number(at), zxv_number(column));
+      if (!sensitive) {
+        text = zxv_method0(text, "toLowerCase");
+      }
+    } else {
+      text = zxv_string("");
+      columns = zxv_array();
+      for (int column = 0; column < width; column++) {
+        VTermScreenCell cell;
+        get_cell(engine, (Point){row, column}, &cell);
+        zx_value part = cell_text(&cell);
+        if (!sensitive) {
+          part = zxv_method0(part, "toLowerCase");
+        }
+        size_t start = (size_t)zxv_length(text);
+        text = zxv_concat(text, part);
+        for (size_t at = start; at < zxv_length(text); at++) {
+          zxv_set(columns, zxv_number(at), zxv_number(column));
+        }
       }
     }
     double match =
         zxv_as_number(direction < 0 ? zxv_method1(text, "lastIndexOf", needle)
                                     : zxv_method1(text, "indexOf", needle));
     if (match >= 0) {
-      engine->anchor =
-          (Point){row, (int)zxv_as_number(zxv_get(columns, zxv_number(match)))};
-      engine->caret =
-          (Point){row, (int)zxv_as_number(zxv_get(
-                           columns, zxv_number(match + zxv_length(needle) - 1)))};
+      int start = (int)match;
+      int end = start + (int)zxv_length(needle) - 1;
+      if (zxv_is_array(columns)) {
+        start = (int)zxv_as_number(zxv_get(columns, zxv_number(start)));
+        end = (int)zxv_as_number(zxv_get(columns, zxv_number(end)));
+      }
+      engine->anchor = (Point){row, start};
+      engine->caret = (Point){row, end};
       engine->selected = true;
       engine->offset = row < 0 ? -row : 0;
       all_dirty(engine);
