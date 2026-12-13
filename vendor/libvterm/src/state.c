@@ -309,17 +309,15 @@ static int on_text(const char bytes[], size_t len, void *user)
 
   int i = 0;
 
-  if(npoints >= 4 && !state->mode.insert && !state->at_phantom &&
-     npoints <= THISROWWIDTH(state) - state->pos.col) {
-    i = vterm_screen_put_ascii(state, codepoints, npoints);
-    state->pos.col += i;
-  }
-
   /* This is a combining char. that needs to be merged with the previous
    * glyph output */
   if(vterm_unicode_is_combining(codepoints[i])) {
     /* See if the cursor has moved since */
-    if(state->pos.row == state->combine_pos.row && state->pos.col == state->combine_pos.col + state->combine_width) {
+    int end = state->combine_pos.col + state->combine_width;
+    bool at_margin = state->combine_width > 0 && end == THISROWWIDTH(state) &&
+                     state->pos.col == state->combine_pos.col &&
+                     (state->at_phantom || !state->mode.autowrap);
+    if(state->pos.row == state->combine_pos.row && (state->pos.col == end || at_margin)) {
 #ifdef DEBUG_GLYPH_COMBINE
       int printpos;
       printf("DEBUG: COMBINING SPLIT GLYPH of chars {");
@@ -358,6 +356,35 @@ static int on_text(const char bytes[], size_t len, void *user)
   }
 
   for(; i < npoints; i++) {
+    /* Batch printable text within one physical row. The regular glyph path
+     * handles the actual wrap, insert mode and combining sequences. */
+    if(npoints - i >= 4 && !state->mode.insert && !state->at_phantom &&
+       codepoints[i] >= 0x20 && codepoints[i] <= 0x7e) {
+      int room = THISROWWIDTH(state) - state->pos.col;
+      int count = npoints - i < room ? npoints - i : room;
+      /* Don't split the base character from a combining mark at the margin. */
+      if(count >= 4 && i + count < npoints && codepoints[i + count] > 0x7e)
+        count--;
+      int written = count >= 4 ? vterm_screen_put_ascii(state, codepoints + i, count) : 0;
+      if(written) {
+        i += written - 1;
+        state->pos.col += written - 1;
+        if(i == npoints - 1) {
+          /* Another packet may begin with a combining mark or a REP. */
+          state->combine_chars[0] = codepoints[i];
+          state->combine_chars[1] = 0;
+          state->combine_width = 1;
+          state->combine_pos = state->pos;
+          state->combine_hyperlink = state->hyperlink.current;
+        }
+        if(written < room)
+          state->pos.col++;
+        else if(state->mode.autowrap)
+          state->at_phantom = 1;
+        continue;
+      }
+    }
+
     // Try to find combining characters following this
     int glyph_starts = i;
     int glyph_ends;
@@ -1246,6 +1273,10 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
     break;
 
   case 0x62: { // REP - ECMA-48 8.3.103
+    /* There may be no previous glyph, or just an isolated combining mark.
+     * Neither has an advance that could move the cursor through the loop. */
+    if(state->combine_width <= 0 || !state->combine_chars[0])
+      break;
     const int row_width = THISROWWIDTH(state);
     count = CSI_ARG_COUNT(args[0]);
     col = state->pos.col + count;
