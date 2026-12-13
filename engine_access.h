@@ -1,0 +1,19 @@
+#ifndef ZIRAN_TERMINAL_ENGINE_ACCESS_H
+#define ZIRAN_TERMINAL_ENGINE_ACCESS_H
+
+#include "engine.h"
+#include "vterm.h"
+
+// Low-level clients may chain parser callbacks on the engine-owned VT. Cell
+// coordinates are absolute in the active buffer, independently of scrolling.
+VTerm *terminal_engine_vt(int id);
+int terminal_engine_base(int id);
+int terminal_engine_offset(int id);
+int terminal_engine_trimmed(int id);
+bool terminal_engine_wrapped(int id, int row);
+void terminal_engine_cell(int id, int row, int column, VTermScreenCell *cell);
+zx_value terminal_engine_text(const VTermScreenCell *cell);
+void terminal_engine_clear_history(int id);
+void terminal_engine_range(int id, int first, int last);
+void terminal_engine_suppress_history(int id, bool suppress);
+#endif

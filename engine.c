@@ -1,4 +1,4 @@
-#include "engine.h"
+#include "engine_access.h"
 #include "vterm.h"
 #include "../text/unicode.h"
 #include "../text/ziran_text.h"
@@ -41,10 +41,10 @@ typedef struct {
   HistoryRow *history;
   VTermPos cursor;
   bool alternate, cursor_visible, cursor_blink, failed;
-  int cursor_shape, mouse_mode, pushed_rows;
+  int cursor_shape, mouse_mode, pushed_rows, trimmed;
   // A separate row cache lets full-screen scroll updates use one bulk copy.
   VTermLineInfo *lines;
-  bool resizing, selected, selecting, dragging_thumb;
+  bool resizing, selected, selecting, dragging_thumb, suppress_history;
   int thumb_grab;
   Point anchor, caret;
   unsigned int dirty[ROW_LIMIT];
@@ -282,6 +282,7 @@ static bool history_capacity(Engine *engine, int capacity) {
   engine->history = replacement;
   engine->history_capacity = capacity;
   engine->history_count -= drop;
+  engine->trimmed += drop;
   engine->history_start = 0;
   if (engine->offset > engine->history_count) {
     engine->offset = engine->history_count;
@@ -305,9 +306,15 @@ zx_value terminal_engine_history(int id, int limit) {
 
 static int push_line(int columns, const VTermScreenCell *cells, void *user) {
   Engine *engine = user;
+  if (engine->suppress_history) {
+    return 0;
+  }
   if (engine->selected || engine->selecting) {
     engine->anchor.row--;
     engine->caret.row--;
+  }
+  if (!engine->alternate && !engine->history_limit) {
+    engine->trimmed++;
   }
   if (engine->alternate || !engine->history_limit) {
     return 0;
@@ -321,6 +328,7 @@ static int push_line(int columns, const VTermScreenCell *cells, void *user) {
     return 0;
   }
   if (engine->history_count == engine->history_limit) {
+    engine->trimmed++;
     release_row(&engine->history[engine->history_start]);
     engine->history_start = (engine->history_start + 1) % engine->history_capacity;
     engine->history_count--;
@@ -1690,4 +1698,72 @@ zx_value terminal_engine_reply_clipboard(int id, zx_value bytes) {
   free(buffer);
   engine->clipboard_query = 0;
   return zxv_boolean(!engine->failed);
+}
+
+VTerm *terminal_engine_vt(int id) {
+  Engine *engine = lookup(id);
+  return engine ? engine->vt : NULL;
+}
+
+int terminal_engine_base(int id) {
+  Engine *engine = lookup(id);
+  return engine && !engine->alternate ? engine->history_count : 0;
+}
+
+int terminal_engine_trimmed(int id) {
+  Engine *engine = lookup(id);
+  return engine ? engine->trimmed : 0;
+}
+
+int terminal_engine_offset(int id) {
+  Engine *engine = lookup(id);
+  return engine ? engine->offset : 0;
+}
+
+bool terminal_engine_wrapped(int id, int row) {
+  Engine *engine = lookup(id);
+  int relative = row - terminal_engine_base(id);
+  return engine && relative >= -engine->history_count && relative < engine->rows &&
+         continued(engine, relative);
+}
+
+void terminal_engine_cell(int id, int row, int column, VTermScreenCell *cell) {
+  Engine *engine = lookup(id);
+  if (engine) {
+    get_cell(engine, (Point){row - terminal_engine_base(id), column}, cell);
+  }
+}
+
+zx_value terminal_engine_text(const VTermScreenCell *cell) {
+  return cell->chars[0] ? cell_text(cell) : zxv_string("");
+}
+
+void terminal_engine_clear_history(int id) {
+  Engine *engine = lookup(id);
+  if (engine) {
+    clear_history(engine);
+  }
+}
+
+void terminal_engine_range(int id, int first, int last) {
+  Engine *engine = lookup(id);
+  if (!engine) {
+    return;
+  }
+  int base = terminal_engine_base(id);
+  engine->selected = first >= 0 && last > first;
+  engine->selecting = false;
+  if (engine->selected) {
+    engine->anchor = (Point){first / engine->columns - base, first % engine->columns};
+    engine->caret =
+        (Point){(last - 1) / engine->columns - base, (last - 1) % engine->columns};
+  }
+  all_dirty(engine);
+}
+
+void terminal_engine_suppress_history(int id, bool suppress) {
+  Engine *engine = lookup(id);
+  if (engine) {
+    engine->suppress_history = suppress;
+  }
 }

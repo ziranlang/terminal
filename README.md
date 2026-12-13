@@ -12,7 +12,23 @@ runner and in the browser.
 | --- | --- |
 | `engine` | VT replay, screen, history, Find, input/reply encoding — display-free, identical native/browser |
 | `terminal` | Portable session controller; its Linux provider owns only child processes, PTY I/O, font metrics/rasterization, image storage, config and clipboard |
+| `xterm` | xterm.js 6 API, extension callbacks, buffer access and interactive Ziran elements on the shared engine |
 | `view` | Typed `TerminalView` TSX component: polls, resizes, paints, routes input |
+
+`ziran/terminal/xterm` exposes `new Terminal(options)` in TypeScript,
+`xterm.Terminal(options)` in Lua and `zxv_call1(zxv_import("ziran/terminal/xterm",
+"Terminal"), options)` in C. `write` feeds the existing VT parser. A write
+callback runs after its input is consumed, including any asynchronous parser
+handlers. Ordinary writes complete synchronously. Use `onData` to connect a
+transport or implement local echo and `dispose()` when the host closes.
+
+`open()` returns a focusable Ziran UI element with inline styles. `element` and
+`textarea` refer to that keyboard surface. There is no browser DOM dependency.
+Browser-specific options such as `documentOverride` are retained for callers.
+The renderer uses text runs, so `clearTextureAtlas` invalidates the display
+instead of managing a WebGL atlas. The examples in `examples/frameworks/xterm`
+(with `.tsx`, `.lua` and `.c` extensions in the core checkout) show the same
+local echo, ANSI color and scrollback interactions on each frontend.
 
 During a burst of PTY output the ZX engine keeps complete, unwrapped ASCII
 lines that scroll out of view as text with shared formatting. Find and Copy

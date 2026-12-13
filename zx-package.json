@@ -11,6 +11,10 @@
       "source": "engine.ts",
       "kind": "library"
     },
+    "xterm": {
+      "source": "xterm.ts",
+      "kind": "library"
+    },
     "view": {
       "source": "view.ts",
       "kind": "library"
