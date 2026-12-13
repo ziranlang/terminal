@@ -47,20 +47,18 @@ static bool paint_cursor(Engine *engine, int row, int column, bool blink) {
          engine->cursor.col == column;
 }
 
-static bool paint_plain(Engine *engine, const VTermScreenCell *cell, int row,
-                        int column, int cursor) {
+static bool paint_plain(const VTermScreenCell *cell, int column, int cursor) {
   uint32_t code = cell->chars[0];
   return code >= 32 && code <= 126 && column != cursor && cell->width == 1 &&
          !cell->chars[1] && !cell->hyperlink && !cell->attrs.reverse &&
-         !cell->attrs.conceal && !cell->attrs.underline && !cell->attrs.strike &&
-         !(engine->selected && selected(engine, (Point){row - engine->offset, column}));
+         !cell->attrs.conceal && !cell->attrs.underline && !cell->attrs.strike;
 }
 
 static int paint_run(Engine *engine, const TerminalPaint *paint,
                      const VTermScreenCell *cells, int row, int column, int cursor,
-                     zx_value commands) {
+                     int end, bool highlight, zx_value commands) {
   const VTermScreenCell *first = &cells[column];
-  if (!paint->monospace || !paint_plain(engine, first, row, column, cursor)) {
+  if (!paint->monospace || !paint_plain(first, column, cursor)) {
     return 0;
   }
   unsigned fg = rgb(engine, &first->fg), bg = rgb(engine, &first->bg);
@@ -75,9 +73,9 @@ static int paint_run(Engine *engine, const TerminalPaint *paint,
   zx_value letters = zxv_array();
   zxv_set(letters, zxv_number(0), zxv_char(first->chars[0]));
   int count = 1;
-  for (int col = column + 1; col < engine->columns; col++) {
+  for (int col = column + 1; col < end; col++) {
     const VTermScreenCell *cell = &cells[col];
-    if (!paint_plain(engine, cell, row, col, cursor) || cell->attrs.bold != bold ||
+    if (!paint_plain(cell, col, cursor) || cell->attrs.bold != bold ||
         cell->attrs.italic != italic ||
         VTERM_COLOR_IS_DEFAULT_BG(&cell->bg) != default_bg ||
         resolve_rgb(engine, &cell->fg, fg_index, fg) != fg ||
@@ -91,6 +89,11 @@ static int paint_run(Engine *engine, const TerminalPaint *paint,
     return 0;
   }
   int x = 6 + column * paint->cw, y = 4 + row * paint->ch;
+  if (highlight) {
+    fg = paint->selection_fg;
+    bg = paint->selection_bg;
+    default_bg = false;
+  }
   if (!default_bg) {
     paint_rect(commands, bg, x, y, count * paint->cw, paint->ch);
   }
@@ -190,6 +193,79 @@ static void copy_commands(zx_value dest, zx_value source, size_t first, int dy) 
   }
 }
 
+// Reuse shaped text commands when the selection crosses an entire row.
+// A fill or decoration needs normal per-cell processing to retain its style.
+static bool highlight_row(zx_value commands, zx_value cached,
+                          const TerminalPaint *paint, int row, int columns) {
+  for (size_t i = 0; i < zxv_length(cached); i++) {
+    zx_value cmd = zxv_get(cached, zxv_number(i));
+    if (zxv_as_number(zxv_get(cmd, zxv_number(0))) != TERMINAL_PAINT_TEXT) {
+      return false;
+    }
+  }
+  paint_rect(commands, paint->selection_bg, 6, 4 + row * paint->ch, columns * paint->cw,
+             paint->ch);
+  size_t start = zxv_length(commands);
+  copy_commands(commands, cached, 0, row * paint->ch);
+  for (size_t i = start; i < zxv_length(commands); i++) {
+    zx_value cmd = zxv_get(commands, zxv_number(i));
+    zxv_set(cmd, zxv_number(5), zxv_number(paint->selection_fg));
+  }
+  return true;
+}
+
+// The same pixel range drives painting and dragging. Keep the pointer's
+// original distance from the top of the thumb, even outside the track.
+static int scroll_thumb(Engine *engine, int height, int *top) {
+  int history = engine->alternate ? 0 : engine->history_count;
+  int length = (int)((long long)height * engine->rows / (history + engine->rows));
+  if (length < 18) {
+    length = height < 18 ? height : 18;
+  }
+  *top =
+      history
+          ? (int)((long long)(height - length) * (history - engine->offset) / history)
+          : 0;
+  return length;
+}
+
+bool terminal_engine_track(int id, int x, int y, int mode, int button) {
+  Engine *engine = lookup(id);
+  if (!engine || !engine->paint_ready || mode > 2) {
+    return false;
+  }
+  if (!engine->dragging_thumb &&
+      (mode || button != 1 || x < engine->paint_width - TERMINAL_TRACK_WIDTH)) {
+    return false;
+  }
+  int top;
+  int length = scroll_thumb(engine, engine->paint_height, &top);
+  if (mode == 0 && button == 1) {
+    engine->dragging_thumb = x >= engine->paint_width - TERMINAL_TRACK_WIDTH;
+    if (engine->dragging_thumb) {
+      engine->thumb_grab = y >= top && y < top + length ? y - top : length / 2;
+    }
+  }
+  if (!engine->dragging_thumb) {
+    return false;
+  }
+  int travel = engine->paint_height - length;
+  if (travel > 0 && !engine->alternate) {
+    int pos = y - engine->thumb_grab;
+    pos = pos < 0 ? 0 : pos > travel ? travel : pos;
+    int offset =
+        (int)(((long long)(travel - pos) * engine->history_count + travel / 2) /
+              travel);
+    if (offset != engine->offset) {
+      zxv_truth(terminal_engine_scroll(id, offset - engine->offset));
+    }
+  }
+  if (mode == 2) {
+    engine->dragging_thumb = false;
+  }
+  return true;
+}
+
 zx_value terminal_engine_paint(int id, zx_value options) {
   Engine *engine = lookup(id);
   int width = paint_number(options, "width", 1, 4096);
@@ -245,6 +321,8 @@ zx_value terminal_engine_paint(int id, zx_value options) {
     engine->failed = true;
     return zxv_null();
   }
+  Point first_selected, last_selected;
+  ordered(engine, &first_selected, &last_selected);
   for (int row = 0; row < engine->rows; row++) {
     if (!full && !engine->dirty[row]) {
       continue;
@@ -253,8 +331,26 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       paint_command(commands, TERMINAL_PAINT_BACKGROUND, 0, 4 + row * ch, width, ch, 0,
                     0, false, zxv_null());
     }
-    bool reusable = !engine->offset && !engine->selected && !engine->selecting &&
-                    (!engine->cursor_visible || engine->cursor.row != row);
+    // Split text runs at selection boundaries. Painting a highlighted range
+    // costs one fill and one shaped run per style, not two commands per cell.
+    int source = row - engine->offset;
+    bool overlaps =
+        engine->selected && source >= first_selected.row && source <= last_selected.row;
+    int start = !overlaps                      ? engine->columns
+                : source == first_selected.row ? first_selected.column
+                                               : 0;
+    int stop = !overlaps                     ? engine->columns
+               : source == last_selected.row ? last_selected.column + 1
+                                             : engine->columns;
+    bool stable =
+        !engine->offset && (!engine->cursor_visible || engine->cursor.row != row);
+    if (stable && !full && start == 0 && stop == engine->columns &&
+        zxv_is_array(engine->painted[row]) &&
+        highlight_row(commands, engine->painted[row], &paint, row, engine->columns)) {
+      engine->dirty[row] = false;
+      continue;
+    }
+    bool reusable = stable && !overlaps;
     if (reusable && !full && zxv_is_array(engine->painted[row])) {
       copy_commands(commands, engine->painted[row], 0, row * ch);
       engine->dirty[row] = false;
@@ -265,8 +361,7 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       VTermScreenCell first;
       if (zxv_length(line) >= 2 &&
           vterm_screen_get_cell(engine->screen, (VTermPos){row, 0}, &first) &&
-          VTERM_COLOR_IS_DEFAULT_BG(&first.bg) &&
-          paint_plain(engine, &first, row, 0, -1)) {
+          VTERM_COLOR_IS_DEFAULT_BG(&first.bg) && paint_plain(&first, 0, -1)) {
         paint_command(commands, TERMINAL_PAINT_TEXT, 6, 4 + row * ch,
                       (int)zxv_length(line) * cw, ch, rgb(engine, &first.fg),
                       first.attrs.bold && paint.bold ? 700 : 400, first.attrs.italic,
@@ -288,13 +383,28 @@ zx_value terminal_engine_paint(int id, zx_value options) {
     for (int col = 0; col < engine->columns;) {
       // The row background already covered undecorated empty cells.
       const VTermScreenCell *cell = &cells[col];
-      if (!cell->chars[0] && !engine->selected && col != cursor && !cell->hyperlink &&
+      bool highlight = col >= start && col < stop;
+      int end = col < start ? start : highlight ? stop : engine->columns;
+      if (end > engine->columns) {
+        end = engine->columns;
+      }
+      if (!cell->chars[0] && col != cursor && !cell->hyperlink &&
           VTERM_COLOR_IS_DEFAULT_BG(&cell->bg) && !cell->attrs.reverse &&
           !cell->attrs.underline && !cell->attrs.strike) {
-        col++;
+        int from = col++;
+        if (highlight) {
+          while (col < end && col != cursor && !cells[col].chars[0] &&
+                 !cells[col].hyperlink && !cells[col].attrs.underline &&
+                 !cells[col].attrs.strike) {
+            col++;
+          }
+          paint_rect(commands, paint.selection_bg, 6 + from * cw, 4 + row * ch,
+                     (col - from) * cw, ch);
+        }
         continue;
       }
-      int count = paint_run(engine, &paint, cells, row, col, cursor, commands);
+      int count =
+          paint_run(engine, &paint, cells, row, col, cursor, end, highlight, commands);
       if (count) {
         col += count;
       } else {
@@ -302,7 +412,9 @@ zx_value terminal_engine_paint(int id, zx_value options) {
         col++;
       }
     }
-    engine->painted[row] = zxv_null();
+    if (full || !overlaps) {
+      engine->painted[row] = zxv_null();
+    }
     if (reusable && zxv_length(commands) - first <= 16) {
       engine->painted[row] = zxv_array();
       copy_commands(engine->painted[row], commands, first, -row * ch);
@@ -310,13 +422,16 @@ zx_value terminal_engine_paint(int id, zx_value options) {
     engine->dirty[row] = false;
   }
   free(buffer);
-  if (zxv_length(commands) && engine->history_count && engine->offset) {
-    int total = engine->history_count + engine->rows;
-    int thumb = (int)((long long)height * engine->rows / total);
-    thumb = thumb < 7 ? 7 : thumb;
-    int start = (int)((long long)(height - thumb) *
-                      (engine->history_count - engine->offset) / engine->history_count);
-    paint_rect(commands, paint.selection_bg, width - 3, start, 3, thumb);
+  if (zxv_length(commands) && zxv_truth(zxv_get(options, zxv_string("scrollbar")))) {
+    int top;
+    int length = scroll_thumb(engine, height, &top);
+    int left = width - TERMINAL_TRACK_WIDTH;
+    paint_rect(commands, 0xd8d8d8, left, 0, TERMINAL_TRACK_WIDTH, height);
+    paint_rect(commands, 0x888888, left + 2, top, TERMINAL_TRACK_WIDTH - 4, length);
+  } else if (zxv_length(commands) && engine->history_count && engine->offset) {
+    int top;
+    int length = scroll_thumb(engine, height, &top);
+    paint_rect(commands, paint.selection_bg, width - 3, top, 3, length);
   }
   engine->paint_ready = true;
   engine->paint_cw = cw;

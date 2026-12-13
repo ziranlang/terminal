@@ -17,6 +17,8 @@ zx_value terminal_engine_output(int id);
 zx_value terminal_engine_key(int id, zx_value name, int modifiers);
 zx_value terminal_engine_paste(int id, zx_value bytes);
 zx_value terminal_engine_scroll(int id, int rows);
+#define TERMINAL_TRACK_WIDTH 12
+bool terminal_engine_track(int id, int x, int y, int mode, int button);
 
 zx_value terminal_engine_history(int id, int limit);
 zx_value terminal_engine_select(int id, int row, int column, int mode);

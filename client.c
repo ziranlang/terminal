@@ -334,6 +334,7 @@ zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
   }
   field(paint, "cellWidth", zxv_get(metrics, zxv_number(0)));
   field(paint, "cellHeight", zxv_get(metrics, zxv_number(1)));
+  field(paint, "scrollbar", zxv_boolean(1));
   field(paint, "monospace", zxv_get(metrics, zxv_number(2)));
   field(entry, "paint", paint);
   field(entry, "redraw", zxv_boolean(1));
@@ -348,7 +349,8 @@ zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value hei
     return zxv_number(0);
   }
   int rows = ((int)zxv_as_number(height) - 8) / numeric(entry, "cellHeight");
-  int columns = ((int)zxv_as_number(width) - 12) / numeric(entry, "cellWidth");
+  int columns = ((int)zxv_as_number(width) - 8 - TERMINAL_TRACK_WIDTH) /
+                numeric(entry, "cellWidth");
   rows = rows < 1 ? 1 : rows > 512 ? 512 : rows;
   columns = columns < 1 ? 1 : columns > 1024 ? 1024 : columns;
   int engine = engine_id(entry);
@@ -361,7 +363,8 @@ zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value hei
     // During sustained output, combine adjacent reads into one drawing. Keep
     // processing every byte, reply and input event between refreshes. A short
     // read, exit, resize or profile change always shows the latest frame.
-    if (zxv_truth(property(entry, "saturated"))) {
+    if (zxv_truth(property(entry, "saturated")) &&
+        !zxv_truth(property(entry, "inputPending"))) {
       double age = zxv_now() - zxv_as_number(property(entry, "drawnAt"));
       if (age >= 0 && age < 80) {
         return property(entry, "image");
@@ -395,6 +398,7 @@ zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value hei
   zx_value values[] = {width, height, commands};
   zx_value image = transport(pool, id, TERMINAL_IO_DRAW, values, 3);
   field(entry, "redraw", zxv_boolean(0));
+  field(entry, "inputPending", zxv_boolean(0));
   field(entry, "drawnAt", zxv_number(zxv_now()));
   field(entry, "image", image);
   return image;
@@ -462,17 +466,25 @@ zx_value terminal_pointer(zx_value pool, zx_value id, zx_value x, zx_value y,
   }
   int row = ((int)zxv_as_number(y) - 4) / ch, column = ((int)zxv_as_number(x) - 6) / cw;
   int engine = engine_id(entry);
+  int operation = (int)zxv_as_number(mode), pressed = (int)zxv_as_number(button);
+  if (terminal_engine_track(engine, (int)zxv_as_number(x), (int)zxv_as_number(y),
+                            operation, pressed)) {
+    field(entry, "inputPending", zxv_boolean(1));
+    return zxv_boolean(1);
+  }
   zx_value info = terminal_engine_info(engine);
   row = row < 0 ? 0 : row >= numeric(info, "rows") ? numeric(info, "rows") - 1 : row;
   column = column < 0                           ? 0
            : column >= numeric(info, "columns") ? numeric(info, "columns") - 1
                                                 : column;
-  int operation = (int)zxv_as_number(mode), pressed = (int)zxv_as_number(button);
   bool reported = zxv_truth(terminal_engine_mouse(engine, row, column, operation,
                                                   pressed, (int)zxv_as_number(mods)));
   if (!reported && operation != 5 &&
       (operation >= 3 || pressed == 1 || operation == 1)) {
     zxv_truth(terminal_engine_select(engine, row, column, operation));
+    if (terminal_engine_dirty(engine)) {
+      field(entry, "inputPending", zxv_boolean(1));
+    }
   }
   flush(pool, id, entry);
   return zxv_boolean(reported);

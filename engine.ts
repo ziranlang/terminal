@@ -100,6 +100,7 @@ export interface PaintOptions {
   monospace: boolean;
   blink: boolean;
   full?: boolean;
+  scrollbar?: boolean;
 }
 
 /** Pixel clip x/y/width/height follows the operation: 0 restores background;

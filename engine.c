@@ -44,7 +44,8 @@ typedef struct {
   int cursor_shape, mouse_mode, pushed_rows;
   // A separate row cache lets full-screen scroll updates use one bulk copy.
   VTermLineInfo *lines;
-  bool resizing, selected, selecting;
+  bool resizing, selected, selecting, dragging_thumb;
+  int thumb_grab;
   Point anchor, caret;
   unsigned int dirty[ROW_LIMIT];
   bool dirty_any;
@@ -1109,16 +1110,33 @@ static int word_class(Engine *engine, Point point) {
   return c == UINT32_MAX || c == '_' || zx_text_is_alnum(c) ? 1 : 2;
 }
 
+// Selection coordinates are relative to the live screen, including negative
+// history rows. Only invalidate visible rows touched by a changed endpoint.
+static void selection_damage(Engine *engine, Point a, Point b) {
+  int first = (a.row < b.row ? a.row : b.row) + engine->offset;
+  int last = (a.row > b.row ? a.row : b.row) + engine->offset;
+  if (first < 0) {
+    first = 0;
+  }
+  if (last >= engine->rows) {
+    last = engine->rows - 1;
+  }
+  for (int row = first; row <= last; row++) {
+    engine->dirty_any = true;
+    engine->dirty[row] = true;
+  }
+}
+
 zx_value terminal_engine_select(int id, int row, int column, int mode) {
   Engine *engine = lookup(id);
   if (!engine || mode < 0 || mode > 7) {
     return zxv_boolean(false);
   }
   if (mode == 4) {
-    if (engine->selected || engine->selecting) {
-      engine->selected = engine->selecting = false;
-      all_dirty(engine);
+    if (engine->selected) {
+      selection_damage(engine, engine->anchor, engine->caret);
     }
+    engine->selected = engine->selecting = false;
     return zxv_boolean(true);
   }
   if (row < 0) {
@@ -1134,6 +1152,24 @@ zx_value terminal_engine_select(int id, int row, int column, int mode) {
     column = engine->columns - 1;
   }
   Point point = {row - engine->offset, column};
+  if (mode == 1 || mode == 2) {
+    if (engine->selecting) {
+      engine->selecting = mode == 1;
+      if (point.row != engine->caret.row || point.column != engine->caret.column) {
+        selection_damage(engine, engine->caret, point);
+        engine->caret = point;
+        engine->selected =
+            before(engine->anchor, point) || before(point, engine->anchor);
+      }
+    }
+    return zxv_boolean(true);
+  }
+  if (mode == 5) {
+    return zxv_boolean(false);
+  }
+  if (engine->selected) {
+    selection_damage(engine, engine->anchor, engine->caret);
+  }
   if (mode == 0) {
     engine->anchor = engine->caret = point;
     engine->selecting = true;
@@ -1176,12 +1212,10 @@ zx_value terminal_engine_select(int id, int row, int column, int mode) {
     engine->caret = (Point){end, last};
     engine->selected = true;
     engine->selecting = false;
-  } else if (engine->selecting) {
-    engine->caret = point;
-    engine->selected = before(engine->anchor, point) || before(point, engine->anchor);
-    engine->selecting = mode == 1;
   }
-  all_dirty(engine);
+  if (engine->selected) {
+    selection_damage(engine, engine->anchor, engine->caret);
+  }
   return zxv_boolean(true);
 }
 

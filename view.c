@@ -14,7 +14,18 @@ void terminal_scroll_session(zx_value pool, zx_value id, zx_value amount,
                              zx_value pages);
 zx_value terminal_link_at_point(zx_value pool, zx_value id, zx_value x, zx_value y);
 
-enum { FRAME, IMAGE, IMAGE_VISIBLE, KEY, DOWN, MOVE, UP, WHEEL, OPEN_LINK };
+enum {
+  FRAME,
+  IMAGE_FRAME,
+  IMAGE,
+  IMAGE_VISIBLE,
+  KEY,
+  DOWN,
+  MOVE,
+  UP,
+  WHEEL,
+  OPEN_LINK
+};
 
 static int modifiers(zx_value event) {
   return (zxv_truth(u_get(event, "shiftKey")) ? 1 : 0) |
@@ -25,22 +36,29 @@ static int modifiers(zx_value event) {
 static zx_value view_event(zx_value context, zx_value args) {
   zx_value props = u_at(context, 0), state = u_get(props, "_terminalView");
   int op = u_int(context, 1);
-  zx_value session = u_read(props, "session");
   if (op == IMAGE) {
     return terminal_image(u_num(state, "image"));
   }
   if (op == IMAGE_VISIBLE) {
     return zxv_boolean(u_num(state, "image") > 0);
   }
+  // Only the container can schedule the first frame while the image is
+  // hidden. Once mounted the image publishes replacement handles directly,
+  // leaving focus, pointer capture and the rest of the UI tree intact.
+  if (op == FRAME && u_num(state, "image") > 0) {
+    return zxv_boolean(0);
+  }
+  zx_value session = u_read(props, "session");
   if (u_is_null(session) || u_is_undefined(session)) {
     bool changed = u_num(state, "image") != 0;
     u_number(state, "image", 0);
-    return zxv_boolean(op == FRAME && changed);
+    return zxv_boolean((op == FRAME || op == IMAGE_FRAME) && changed);
   }
   zx_value pool = u_get(session, "pool"), id = u_get(session, "id");
   zx_value event = u_at(args, 0);
   zx_value bounds = zxv_bounds(u_read(props, "id"));
-  if (op == FRAME) {
+  if (op == FRAME || op == IMAGE_FRAME) {
+    bool rebuild = false;
     if (!zxv_equal(u_get(props, "poll"), zxv_boolean(0))) {
       zx_value result = terminal_poll(pool, id);
       if (!u_is_null(result)) {
@@ -48,12 +66,14 @@ static zx_value view_event(zx_value context, zx_value args) {
         zx_value callback = u_get(props, "onTitleChange");
         if (!zxv_equal(title, u_get(state, "title")) && u_is_function(callback)) {
           zxv_call1(callback, title);
+          rebuild = true;
         }
         u_set(state, "title", title);
         callback = u_get(props, "onExit");
         if (u_value_number(status) >= 0 && !zxv_equal(status, u_get(state, "status")) &&
             u_is_function(callback)) {
           zxv_call1(callback, status);
+          rebuild = true;
         }
         u_set(state, "status", status);
       }
@@ -68,7 +88,10 @@ static zx_value view_event(zx_value context, zx_value args) {
         !zxv_equal(image, u_get(state, "image")) || !zxv_equal(id, u_get(state, "id"));
     u_set(state, "image", image);
     u_set(state, "id", id);
-    return zxv_boolean(changed);
+    if (op == IMAGE_FRAME && changed && !rebuild && zxv_as_number(image) > 0) {
+      return terminal_image(zxv_as_number(image));
+    }
+    return zxv_boolean(changed || rebuild);
   }
   int mods = modifiers(event);
   if (op == KEY) {
@@ -109,6 +132,7 @@ zx_value terminal_view(zx_value props) {
   u_number(state, "image", 0);
   u_set(props, "_terminalView", state);
   zx_value image = u_node("img", "terminal-view-image", zxv_undefined());
+  u_attr(image, "onFrame", u_bind(view_event, props, IMAGE_FRAME, 0));
   u_attr(image, "src", u_bind(view_event, props, IMAGE, 0));
   u_attr(image, "when", u_bind(view_event, props, IMAGE_VISIBLE, 0));
   u_attr(image, "alt", zxv_string(""));
