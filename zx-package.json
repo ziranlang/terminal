@@ -1,6 +1,7 @@
 {
   "format": 1,
   "name": "ziran/terminal",
+  "license": "BSD-3-Clause",
   "description": "Terminal sessions with a VT screen and scrollback.",
   "entries": {
     "terminal": {
@@ -31,6 +32,8 @@
     ]
   },
   "assets": [
+    "LICENSE",
+    "xterm/LICENSE",
     "view.css"
   ]
 }
