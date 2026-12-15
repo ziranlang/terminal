@@ -322,6 +322,11 @@ static int csi(const char *leader, const long *args, int count, const char *mid,
       return 1;
     }
   }
+  // Pure cursor positioning has no xterm-specific side effects or reply.
+  if (!leader && !mid && (cmd == 'H' || cmd == 'f') &&
+      !terminal_engine_has_output(t->id)) {
+    return t->next->csi(NULL, args, count, NULL, cmd, s);
+  }
   if (!mid && !leader && (cmd == 's' || cmd == 'u')) {
     return t->next->escape(cmd == 's' ? "7" : "8", 1, s);
   }

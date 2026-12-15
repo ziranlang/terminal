@@ -166,6 +166,39 @@ static bool same_pen(const VTermScreenCell *a, const VTermScreenCell *b) {
          !memcmp(&a->attrs, &b->attrs, sizeof a->attrs) && a->hyperlink == b->hyperlink;
 }
 
+static zx_value row_node(zx_value runs) {
+  zx_value node = u_node("div", "xterm-row", runs);
+  u_attr(node, "style", zxv_string("white-space:pre;flex-shrink:0"));
+  return node;
+}
+
+// Never mutate a node handed to the renderer. Only reuse the text outside
+// the damaged columns when cell and UTF-16 offsets still correspond exactly.
+static zx_value patch_row(XTerm *t, ViewRow *row, VTermRect area) {
+  zx_value text = part(row->text, 0, area.start_col);
+  VTermScreenCell *cell = t->view->cells;
+  for (int x = area.start_col; x < area.end_col; x++) {
+    if (!vterm_screen_get_cell(t->vt->screen, (VTermPos){area.start_row, x}, cell) ||
+        cell->width != 1 || cell->chars[0] > 0xffff || cell->chars[1] ||
+        !same_pen(&row->pen, cell)) {
+      return zxv_undefined();
+    }
+    text = zxv_concat(text, zxv_char(cell->chars[0] ? cell->chars[0] : 160));
+  }
+  row->text = zxv_concat(text, part(row->text, area.end_col, t->view->columns));
+  zx_value runs = zxv_array();
+  RowOverlay *o = &row->overlay;
+  if (o->shape && !zxv_equal(row->style, row->cursor_style)) {
+    int x = o->cursor;
+    span(runs, part(row->text, 0, x), row->style);
+    span(runs, part(row->text, x, x + 1), row->cursor_style);
+    span(runs, part(row->text, x + 1, t->view->columns), row->style);
+  } else {
+    span(runs, row->text, row->style);
+  }
+  return row_node(runs);
+}
+
 static zx_value build_row(XTerm *t, ViewRow *row, int y) {
   zx_value runs = zxv_array(), style = zxv_string(""), text = zxv_string("");
   int offset = 0, last_flags = -1;
@@ -180,9 +213,14 @@ static zx_value build_row(XTerm *t, ViewRow *row, int y) {
   bool has_joins = u_length(row->joins) != 0;
   bool decorated = u_length(row->decorations) != 0;
   RowOverlay *o = &row->overlay;
+  bool uniform = !has_joins && !decorated && !o->end && !o->hover_end;
+  zx_value prefix = zxv_string("");
   memset(row->styles, 0, sizeof row->styles);
   for (int x = 0; x < t->state->cols; x++) {
     const VTermScreenCell *cell = &cells[x];
+    if (cell->width != 1 || cell->chars[0] > 0xffff || cell->chars[1]) {
+      uniform = false;
+    }
     if (cell->chars[0] == UINT32_MAX) {
       continue;
     }
@@ -192,10 +230,23 @@ static zx_value build_row(XTerm *t, ViewRow *row, int y) {
                 ((o->shape && x == o->cursor) << 3);
     if (flags != last_flags || decorated || !same_pen(previous, cell)) {
       zx_value next = cell_style(t, row, cell, x);
+      if (uniform) {
+        // A cursor can split a uniform pen into three styled spans.
+        if (x && (flags == last_flags || !same_pen(cells, cell))) {
+          uniform = false;
+        } else if (o->shape && x == o->cursor) {
+          row->cursor_style = next;
+        } else {
+          row->style = next;
+        }
+      }
       if (joined) {
         next = u_suffix(next, ";font-variant-ligatures:common-ligatures contextual");
       }
       if (!zxv_equal(next, style)) {
+        if (uniform && x) {
+          prefix = zxv_concat(prefix, text);
+        }
         span(runs, text, style);
         text = zxv_string("");
         style = next;
@@ -213,9 +264,11 @@ static zx_value build_row(XTerm *t, ViewRow *row, int y) {
     text = zxv_concat(text, glyph);
   }
   span(runs, text, style);
-  zx_value node = u_node("div", "xterm-row", runs);
-  u_attr(node, "style", zxv_string("white-space:pre;flex-shrink:0"));
-  return node;
+  row->text = uniform ? zxv_concat(prefix, text) : zxv_undefined();
+  if (uniform) {
+    row->pen = cells[0];
+  }
+  return row_node(runs);
 }
 
 static zx_value join_row(XTerm *t, int y) {
@@ -271,12 +324,9 @@ static void update_surface(XTerm *t, zx_value node);
 
 // Writes notify extensions synchronously, while UI consumers request nodes
 // lazily. Keep invalidations until a draw, even across several writes.
-static void update_view(XTerm *t, bool notify) {
+static void update_all(XTerm *t, bool notify) {
   XTermView *view = t->view;
-  if (view->updating || t->synchronized) {
-    return;
-  }
-  view->updating = true;
+  view->patch.end_row = 0;
   int top;
   do {
     if (t->disposed || t->synchronized) {
@@ -294,10 +344,16 @@ static void update_view(XTerm *t, bool notify) {
     update_decorations(t, top);
     view->decorated = u_length(t->decorations) != 0;
   }
+  view->cursor_row = shape ? cursor_row - top : -1;
+  view->simple =
+      !t->end && !u_is_object(t->hovered) && !view->decorated && !view->joiner_count;
   bool affected[TERMINAL_ROW_LIMIT];
   int start = view->count, end = -1;
   for (int y = 0; y < view->count; y++) {
     ViewRow *row = &view->rows[y];
+    if (view->refresh[y]) {
+      view->simple = false;
+    }
     RowOverlay current = overlay(t, top + y, cursor_row, shape);
     if (memcmp(&row->overlay, &current, sizeof current)) {
       row->overlay = current;
@@ -340,6 +396,71 @@ static void update_view(XTerm *t, bool notify) {
   emit(t, "onRender", zxv_record("start", zxv_number(start), "end", zxv_number(end)));
 }
 
+// A cursor moving within a row only changes the split between spans. Other
+// overlays, a new cursor row or shape, and viewport moves need reconciliation.
+static bool update_single(XTerm *t, bool notify) {
+  XTermView *view = t->view;
+  int shape = cursor_shape(t), cursor = shape ? t->state->pos.row : -1;
+  if (cursor != view->cursor_row || cursor >= view->count ||
+      (shape && view->rows[cursor].overlay.shape != shape)) {
+    return false;
+  }
+  update_surface(t, u_get(t->term, "element"));
+  update_styles(t);
+  VTermRect area;
+  if (!view->simple || !terminal_engine_row_change(t->id, &view->latest, &area)) {
+    return false;
+  }
+  bool moved = shape && view->rows[cursor].overlay.cursor != t->state->pos.col;
+  if (area.end_row) {
+    if (moved && area.start_row != cursor) {
+      return false;
+    }
+    view->rows[area.start_row].version = view->latest;
+  } else if (moved) {
+    area = (VTermRect){cursor, cursor + 1, 0, 0};
+  }
+  if (moved) {
+    view->rows[cursor].overlay.cursor = t->state->pos.col;
+  }
+  view->updating = false;
+  if (!area.end_row) {
+    return true;
+  }
+  int y = area.start_row;
+  if (!view->changed) {
+    view->patch = area;
+  } else if (view->patch.end_row != area.end_row) {
+    view->patch.end_row = 0;
+  } else if (area.end_col) {
+    if (!view->patch.end_col || area.start_col < view->patch.start_col) {
+      view->patch.start_col = area.start_col;
+    }
+    if (area.end_col > view->patch.end_col) {
+      view->patch.end_col = area.end_col;
+    }
+  }
+  view->rows[y].ready = false;
+  view->changed = true;
+  if (notify && !t->disposed) {
+    emit(t, "onRender", zxv_record("start", zxv_number(y), "end", zxv_number(y)));
+  }
+  return true;
+}
+
+static void update_view(XTerm *t, bool notify) {
+  XTermView *view = t->view;
+  if (view->updating || t->synchronized || t->disposed) {
+    return;
+  }
+  view->updating = true;
+  if (view->simple && !t->end && !u_is_object(t->hovered) && !u_length(t->joiners) &&
+      !u_length(t->decorations) && update_single(t, notify)) {
+    return;
+  }
+  update_all(t, notify);
+}
+
 static zx_value screen_rows(zx_value term, zx_value args) {
   XTerm *t = instance(term);
   if (!t || t->disposed) {
@@ -354,16 +475,29 @@ static zx_value screen_rows(zx_value term, zx_value args) {
   update_view(t, false);
   if (view->changed && !t->disposed && !t->synchronized) {
     int top = terminal_engine_base(t->id) - terminal_engine_offset(t->id);
-    zx_value rows = zxv_array();
-    for (int y = 0; y < view->count; y++) {
+    VTermRect area = view->patch;
+    bool single = area.end_row != 0;
+    int first = single ? area.start_row : 0, end = single ? area.end_row : view->count;
+    // Keep the writable list private. Previously returned arrays are snapshots.
+    if (!single) {
+      view->nodes = zxv_array();
+    }
+    for (int y = first; y < end; y++) {
       ViewRow *row = &view->rows[y];
       if (!row->ready) {
-        row->node = build_row(t, row, top + y);
+        zx_value node = zxv_undefined();
+        // For broad edits a bulk row export is cheaper than individual cells.
+        if (single && zxv_is_string(row->text) && area.start_col >= 0 &&
+            area.end_col - area.start_col <= view->columns / 2 &&
+            area.end_col <= view->columns && area.end_col >= area.start_col) {
+          node = patch_row(t, row, area);
+        }
+        row->node = u_is_undefined(node) ? build_row(t, row, top + y) : node;
         row->ready = true;
       }
-      u_push(rows, row->node);
+      zxv_set(view->nodes, zxv_number(y), row->node);
     }
-    t->cached_rows = rows;
+    t->cached_rows = part(view->nodes, 0, view->count);
     view->changed = false;
   }
   zx_value result = t->cached_rows;
@@ -373,6 +507,7 @@ static zx_value screen_rows(zx_value term, zx_value args) {
 
 static void render(XTerm *t, int first, int last) {
   if (t->view) {
+    t->view->simple = false;
     // Explicit refreshes must survive synchronized output, including those
     // needed by character joiners whose state is external to the terminal.
     for (int y = first < 0 ? 0 : first; y <= last && y < t->state->rows; y++) {
@@ -478,8 +613,7 @@ static void inspect_links(XTerm *t, int x, int y, zx_value e) {
 
 static zx_value dispatch_view(XTerm *t, zx_value context, zx_value args) {
   int op = u_int(context, 1);
-  zx_value e = u_at(args, 0),
-           id = u_get(u_get(u_get(t->term, "element"), "props"), "id");
+  zx_value e = u_at(args, 0);
   if (op == FOCUS_EVENT || op == BLUR_EVENT) {
     set_focus(t, op == FOCUS_EVENT);
     return zxv_boolean(1);
@@ -497,11 +631,24 @@ static zx_value dispatch_view(XTerm *t, zx_value context, zx_value args) {
       return zxv_boolean(0);
     }
     if (op == KEY_EVENT) {
-      if (!zxv_truth(terminal_engine_key(t->id, u_get(e, "key"), mods))) {
-        return zxv_boolean(0);
+      zx_value key = u_get(e, "key");
+      // Shift is already reflected in the DOM text. A lone surrogate must
+      // still be replaced by the encoder, and pending replies drain first.
+      bool direct = !(mods & 6) && zxv_is_string(key) && zxv_length(key) == 1;
+      if (direct) {
+        int code = zxv_char_code(key, 0);
+        direct = (code < 0xd800 || code > 0xdfff) && terminal_engine_direct_key(t->id);
       }
-      zx_value key = output_string(t, false);
-      emit(t, "onKey", zxv_record("key", key, "domEvent", e));
+      if (!direct) {
+        if (!zxv_truth(terminal_engine_key(t->id, key, mods))) {
+          return zxv_boolean(0);
+        }
+        key = output_string(t, false);
+      }
+      zx_value listeners = u_get(t->events, "onKey");
+      if (zxv_length(listeners)) {
+        emit_list(listeners, zxv_record("key", key, "domEvent", e));
+      }
       send(t, key, true);
       return zxv_boolean(1);
     }
@@ -518,6 +665,7 @@ static zx_value dispatch_view(XTerm *t, zx_value context, zx_value args) {
       return zxv_boolean(1);
     }
   }
+  zx_value id = u_get(u_get(u_get(t->term, "element"), "props"), "id");
   int x = (int)u_num(e, "column"), y = (int)u_num(e, "row");
   if (!zxv_is_number(u_get(e, "column")) &&
       zxv_truth(u_get(zxv_ui_capabilities(), "bounds"))) {

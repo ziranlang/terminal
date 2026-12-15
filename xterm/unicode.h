@@ -34,7 +34,8 @@ static int parse_text(const char *bytes, size_t length, void *user) {
     while (run < length && data[run] >= 32 && data[run] < 127) {
       run++;
     }
-    return t->next->text(bytes, run, s);
+    int written = terminal_state_ascii(s, bytes, run);
+    return written ? written : t->next->text(bytes, run, s);
   }
   unsigned code = data[0];
   int n = 1 + (int)zx_text_continuation_count(code);
@@ -61,7 +62,7 @@ static int parse_text(const char *bytes, size_t length, void *user) {
       (s->pos.col != end_col && !(end_col == s->cols && s->at_phantom))) {
     t->preceding = 0;
   }
-  int original = vterm_unicode_width(code, false),
+  int original = code >= 32 && code < 127 ? 1 : vterm_unicode_width(code, false),
       width = glyph_width(t, code, original);
   // A joining provider may widen the previous glyph (e.g. VS16) or add
   // another scalar without advancing the cursor (e.g. an emoji ZWJ pair).
@@ -76,6 +77,9 @@ static int parse_text(const char *bytes, size_t length, void *user) {
       s->combine_chars[at + 1] = 0;
     }
   } else if (width == original || width < 1 || width > 2) {
+    if (code >= 32 && code < 127 && terminal_state_ascii(s, bytes, 1)) {
+      return 1;
+    }
     return t->next->text(bytes, n, s);
   } else {
     if (s->pos.col + width > s->cols && s->mode.autowrap) {
@@ -107,19 +111,23 @@ static int parse_text(const char *bytes, size_t length, void *user) {
 // C1 is represented by Unicode code points in xterm input. libvterm's
 // UTF-8 mode accepts their equivalent ESC forms. Buffer just the incomplete
 // suffix so split encodings are treated exactly like a contiguous write.
-static void prepare_bytes(XTerm *t, zx_value data) {
-  zx_value bytes = zxv_array();
-  for (int i = 0; i < t->carry_length; i++) {
-    u_push(bytes, zxv_number(t->carry[i]));
+static void prepare_bytes(XTerm *t, zx_value bytes) {
+  // The caller has already taken a private snapshot. Only a split scalar
+  // needs another array for the preceding bytes.
+  if (t->carry_length) {
+    zx_value joined = zxv_array();
+    for (int i = 0; i < t->carry_length; i++) {
+      u_push(joined, zxv_number(t->carry[i]));
+    }
+    t->carry_length = 0;
+    bytes = zxv_method1(joined, "concat", bytes);
   }
-  t->carry_length = 0;
-  int n = (int)u_length(data);
-  for (int i = 0; i < n; i++) {
-    u_push(bytes, u_at(data, i));
-  }
-  n = (int)u_length(bytes);
+  int n = (int)zxv_length(bytes);
   for (int i = 0; i < n; i++) {
     unsigned code = u_int(bytes, i);
+    if (code < 128) {
+      continue;
+    }
     int length = 1 + (int)zx_text_continuation_count(code);
     if (length == 1) {
       continue;

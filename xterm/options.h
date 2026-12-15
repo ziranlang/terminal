@@ -102,6 +102,9 @@ static zx_value palette(XTerm *t, int i) {
                             0x75507b, 0x06989a, 0xd3d7cf, 0x555753, 0xef2929,
                             0x8ae234, 0xfce94f, 0x729fcf, 0xad7fa8, 0x34e2e2,
                             0xeeeeec, 0xffffff, 0,        0xffffff};
+  // Only the built-in palette is immutable. Still read the theme and OSC
+  // overrides every frame so edits to an existing object take effect.
+  static zx_value keys[19], colors[259];
   zx_value override = u_at(t->overrides, i);
   if (zxv_is_string(override)) {
     return override;
@@ -109,19 +112,24 @@ static zx_value palette(XTerm *t, int i) {
   zx_value theme = u_get(t->options, "theme");
   if (i < 16 || i >= 256) {
     int index = i < 16 ? i : i - 240;
-    zx_value color = u_get(theme, names[index]);
-    return zxv_is_string(color) ? color : hex_color(rgb[index]);
+    if (!zxv_is_string(keys[index])) {
+      keys[index] = zxv_string(names[index]);
+      colors[i] = hex_color(rgb[index]);
+    }
+    zx_value color = zxv_get(theme, keys[index]);
+    return zxv_is_string(color) ? color : colors[i];
   }
   zx_value extended = u_get(theme, "extendedAnsi");
   if (i - 16 < (int)u_length(extended)) {
     return u_at(extended, i - 16);
   }
-  if (i >= 232) {
-    return hex_color((8 + (i - 232) * 10) * 0x010101);
+  if (!zxv_is_string(colors[i])) {
+    static const int v[] = {0, 95, 135, 175, 215, 255};
+    int n = i - 16;
+    colors[i] = hex_color(i >= 232 ? (8 + (i - 232) * 10) * 0x010101
+                                   : v[n / 36] * 65536 + v[n / 6 % 6] * 256 + v[n % 6]);
   }
-  int v[] = {0, 95, 135, 175, 215, 255};
-  i -= 16;
-  return hex_color(v[i / 36] * 65536 + v[i / 6 % 6] * 256 + v[i % 6]);
+  return colors[i];
 }
 
 // XParseColor scales rgb: components to 8 bits and takes the high bits of
@@ -163,6 +171,9 @@ static int parse_color(zx_value text) {
 static int color_sequence(XTerm *t, int command, zx_value text) {
   zx_value fields = zxv_method1(text, "split", zxv_string(";"));
   bool indexed = command == 4 || command == 104;
+  if (indexed) {
+    t->check_extended = true;
+  }
   if (command == 104 && !u_length(text)) {
     for (int i = 0; i < 256; i++) {
       zxv_set(t->overrides, zxv_number(i), zxv_undefined());

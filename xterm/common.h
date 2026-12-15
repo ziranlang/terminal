@@ -29,12 +29,13 @@ typedef struct {
   struct XTermView *view;
   int start, end, anchor, joiner_id, serial, cursor_style, depth;
   bool reverse_wrap, synchronized, x10, pixel_mouse, blink_hidden, writing, disposed,
-      focused, dragging;
+      focused, dragging, check_extended;
   char *fragment;
   size_t used, capacity;
   VTermScreenCell *normal;
   bool *wrapped;
   int saved_rows, saved_cols, preceding;
+  char input[256];
   unsigned char carry[4];
   int carry_length;
 } XTerm;
@@ -122,7 +123,8 @@ static void emit_list(zx_value items, zx_value value) {
   if (!n) {
     return;
   }
-  zx_value copy = part(items, 0, n);
+  // A single listener is already a stable snapshot across its callback.
+  zx_value copy = n == 1 ? items : part(items, 0, n);
   for (int i = 0; i < n; i++) {
     zx_value item = u_at(copy, i);
     if (!zxv_truth(u_get(item, "isDisposed"))) {

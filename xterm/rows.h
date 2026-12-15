@@ -24,6 +24,9 @@ typedef struct {
 typedef struct {
   uint64_t version;
   zx_value node, joins, decorations;
+  // A uniform row of single UTF-16 units can be patched by cell offset.
+  zx_value text, style, cursor_style;
+  VTermScreenCell pen;
   RowOverlay overlay;
   uint32_t styles[STYLE_WORDS];
   bool dirty, rejoin, moved, ready;
@@ -34,12 +37,15 @@ typedef struct XTermView {
   VTermScreenCell *cells;
   uint64_t latest;
   int count, columns, joiner_id, joiner_count;
-  bool updating, changed, decorated;
+  bool updating, changed, decorated, simple;
+  int cursor_row;
+  VTermRect patch;
+  zx_value nodes;
   bool refresh[TERMINAL_ROW_LIMIT];
   zx_value background, family;
   double size, spacing, line_height;
   zx_value styles[STYLE_COUNT];
-  int used[STYLE_COUNT], used_count;
+  int used[STYLE_COUNT], used_count, extended_count;
   uint32_t known[STYLE_WORDS];
 } XTermView;
 
@@ -82,7 +88,14 @@ static zx_value row_style(XTerm *t, ViewRow *row, int index) {
   row->styles[index / 32] |= bit;
   if (!(view->known[index / 32] & bit)) {
     view->known[index / 32] |= bit;
-    view->used[view->used_count++] = index;
+    // Keep extended colors at the end. Without theme overrides these
+    // cannot change between OSC 4/104 commands, even on a colorful screen.
+    if (index >= 16 && index < 256) {
+      view->used[STYLE_COUNT - ++view->extended_count] = index;
+      t->check_extended = true;
+    } else {
+      view->used[view->used_count++] = index;
+    }
     view->styles[index] = style_value(t, index);
   }
   return view->styles[index];
@@ -90,10 +103,16 @@ static zx_value row_style(XTerm *t, ViewRow *row, int index) {
 
 static void update_styles(XTerm *t) {
   XTermView *view = t->view;
-  for (int i = 0; i < view->used_count; i++) {
-    int index = view->used[i];
+  bool custom = view->extended_count &&
+                u_length(u_get(u_get(t->options, "theme"), "extendedAnsi"));
+  int extra = custom || t->check_extended ? view->extended_count : 0;
+  // Check again after the user removes an array, including in-place edits.
+  t->check_extended = custom;
+  for (int i = -extra; i < view->used_count; i++) {
+    int index = view->used[i < 0 ? STYLE_COUNT + i : i];
     zx_value value = style_value(t, index);
     if (!zxv_equal(value, view->styles[index])) {
+      view->simple = false;
       view->styles[index] = value;
       for (int y = 0; y < view->count; y++) {
         ViewRow *row = &view->rows[y];

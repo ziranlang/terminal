@@ -37,10 +37,13 @@ static void send(XTerm *t, zx_value data, bool user) {
     return;
   }
   if (user) {
-    if (zxv_truth(u_get(t->options, "scrollOnUserInput"))) {
+    if (zxv_truth(u_get(t->options, "scrollOnUserInput")) &&
+        terminal_engine_offset(t->id)) {
       scroll_to(t, terminal_engine_base(t->id));
     }
-    set_selection(t, 0, 0);
+    if (t->end) {
+      set_selection(t, 0, 0);
+    }
   }
   log_data(t, data, true);
   emit(t, "onData", data);
@@ -160,9 +163,29 @@ static void clear_buffer(XTerm *t) {
   emit(t, "onScroll", zxv_number(0));
 }
 
-static void prepare_data(XTerm *t, zx_value data) {
+// Reentrant writes stay queued, so this packet owns the scratch buffer until
+// the VT returns. Leave split scalars and suspendable commands to feed_ready.
+static int prepare_data(XTerm *t, zx_value data) {
   log_data(t, data, false);
-  if (zxv_is_string(data)) {
+  bool text = zxv_is_string(data);
+  int size =
+      text || zxv_is_array(data) ? (int)zxv_length(data) : (int)u_num(data, "length");
+  bool small = size > 0 && size <= (int)sizeof t->input && !t->carry_length &&
+               !zxv_length(t->handlers);
+  if (text) {
+    if (small && !zxv_length(t->pending)) {
+      int i = 0;
+      for (; i < size; i++) {
+        unsigned code = zxv_char_code(data, i);
+        if (code >= 128) {
+          break;
+        }
+        t->input[i] = (char)code;
+      }
+      if (i == size) {
+        return size;
+      }
+    }
     data = zxv_concat(t->pending, data);
     t->pending = zxv_string("");
     int n = (int)u_length(data);
@@ -170,29 +193,47 @@ static void prepare_data(XTerm *t, zx_value data) {
       t->pending = part(data, n - 1, n);
       data = part(data, 0, n - 1);
     }
-    data = terminal_utf8(data);
-  }
-  if (!zxv_is_array(data)) {
+    prepare_bytes(t, terminal_utf8(data));
+  } else {
+    // Read caller-owned arrays and typed arrays once. Preserve invalid values
+    // for whole-packet validation, and never rewrite C1 bytes in the source.
     zx_value bytes = zxv_array();
-    int n = (int)u_num(data, "length");
-    for (int i = 0; i < n; i++) {
-      u_push(bytes, u_at(data, i));
+    for (int i = 0; i < size; i++) {
+      zx_value value = u_at(data, i);
+      zxv_set(bytes, zxv_number(i), value);
+      if (small) {
+        double byte = zxv_is_number(value) ? zxv_as_number(value) : -1;
+        if (byte >= 0 && byte < 128 && (int)byte == byte) {
+          t->input[i] = (char)byte;
+        } else {
+          small = false;
+        }
+      }
     }
-    data = bytes;
+    if (small && !zxv_length(t->handlers)) {
+      return size;
+    }
+    prepare_bytes(t, bytes);
   }
-  prepare_bytes(t, data);
+  return 0;
 }
 
-static void write_data(XTerm *t, bool newline) {
+static void write_data(XTerm *t, bool newline, int size) {
   VTermState *s = t->state;
   int x = (s->at_phantom ? s->cols : s->pos.col), y = s->pos.row;
   int top = terminal_engine_base(t->id) - terminal_engine_offset(t->id);
-  feed_ready(t);
+  if (size) {
+    if (!terminal_engine_write(t->id, t->input, size)) {
+      zxv_throw(zxv_string("Cannot write terminal bytes"));
+    }
+  } else {
+    feed_ready(t);
+  }
   if (t->suspended.waiting) {
     return;
   }
   if (newline) {
-    terminal_engine_feed(t->id, zxv_list(zxv_number(13), zxv_number(10)));
+    terminal_engine_write(t->id, "\r\n", 2);
   }
   sync_buffer(t);
   if (x != (s->at_phantom ? s->cols : s->pos.col) || y != s->pos.row) {
@@ -212,11 +253,9 @@ static void process_writes(XTerm *t, bool resume) {
   t->writing = true;
   while (!t->disposed && u_length(t->queue)) {
     zx_value packet = u_at(t->queue, 0);
-    if (!resume) {
-      prepare_data(t, u_at(packet, 0));
-    }
+    int size = resume ? 0 : prepare_data(t, u_at(packet, 0));
     resume = false;
-    write_data(t, zxv_truth(u_at(packet, 2)));
+    write_data(t, zxv_truth(u_at(packet, 2)), size);
     if (t->suspended.waiting) {
       return;
     }

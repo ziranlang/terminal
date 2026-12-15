@@ -53,6 +53,9 @@ typedef struct {
   // Cell versions are independent of viewport damage (cursor, selection, etc.).
   // Zero means unobserved or modified since the last view read.
   uint64_t last_version, versions[TERMINAL_ROW_LIMIT];
+  // Damage since the last row version read. A negative end requires a full
+  // reconciliation, zero is clean, a positive end identifies a single row.
+  VTermRect row_change;
   char title[512];
   size_t title_length;
   char *links[128];
@@ -82,6 +85,7 @@ static Engine *lookup(int id) {
 }
 
 static void all_dirty(Engine *engine) {
+  engine->row_change.end_row = -1;
   engine->dirty_any = true;
   for (int row = 0; row < engine->rows; row++) {
     engine->dirty[row] = true;
@@ -105,13 +109,13 @@ static void remember_lines(Engine *engine, int start, int end) {
   memcpy(engine->lines + start, lines, (size_t)(end - start) * sizeof *lines);
 }
 
-static void mark_rows(Engine *engine, VTermRect rect, bool invalidate) {
+static void mark_rows(Engine *engine, int start, int end, bool through_margin,
+                      bool invalidate) {
   if (!engine->alternate && !engine->resizing) {
-    remember_lines(engine, rect.start_row,
-                   rect.end_row + (rect.end_col == engine->columns));
+    remember_lines(engine, start, end + through_margin);
   }
-  int start = rect.start_row + engine->offset;
-  int end = rect.end_row + engine->offset;
+  start += engine->offset;
+  end += engine->offset;
   if (start < 0) {
     start = 0;
   }
@@ -122,7 +126,11 @@ static void mark_rows(Engine *engine, VTermRect rect, bool invalidate) {
     return;
   }
   engine->dirty_any = true;
-  memset(engine->dirty + start, 0xff, (size_t)(end - start) * sizeof *engine->dirty);
+  if (end == start + 1) {
+    engine->dirty[start] = true;
+  } else {
+    memset(engine->dirty + start, 0xff, (size_t)(end - start) * sizeof *engine->dirty);
+  }
   if (invalidate && engine->paint_ready) {
     for (int row = start; row < end; row++) {
       engine->painted[row] = zxv_null();
@@ -134,14 +142,34 @@ static void invalidate_cells(Engine *engine, VTermRect rect) {
   int start = rect.start_row < 0 ? 0 : rect.start_row;
   int end = rect.end_row > engine->rows ? engine->rows : rect.end_row;
   if (engine->last_version && start < end) {
-    memset(engine->versions + start, 0,
-           (size_t)(end - start) * sizeof *engine->versions);
+    VTermRect *change = &engine->row_change;
+    if (rect.start_row != start || rect.end_row != end || end != start + 1 ||
+        (change->end_row && change->end_row != end)) {
+      change->end_row = -1;
+    } else if (!change->end_row) {
+      *change = rect;
+    } else {
+      if (rect.start_col < change->start_col) {
+        change->start_col = rect.start_col;
+      }
+      if (rect.end_col > change->end_col) {
+        change->end_col = rect.end_col;
+      }
+    }
+    if (end == start + 1) {
+      engine->versions[start] = 0;
+    } else {
+      memset(engine->versions + start, 0,
+             (size_t)(end - start) * sizeof *engine->versions);
+    }
   }
 }
 
 static int damage(VTermRect rect, void *user) {
-  invalidate_cells(user, rect);
-  mark_rows(user, rect, true);
+  Engine *engine = user;
+  invalidate_cells(engine, rect);
+  mark_rows(engine, rect.start_row, rect.end_row, rect.end_col == engine->columns,
+            true);
   return 1;
 }
 
@@ -153,6 +181,7 @@ static int move_rect(VTermRect dest, VTermRect source, void *user) {
                dest.start_row >= 0 && source.start_row >= 0 && rows > 0 &&
                rows == source.end_row - source.start_row &&
                dest.end_row <= engine->rows && source.end_row <= engine->rows;
+  engine->row_change.end_row = -1;
   if (whole && engine->last_version) {
     // libvterm pushes history before flushing pending damage on the old
     // screen. Transfer versions here, after that flush, even for a full ring.
@@ -185,9 +214,11 @@ static int move_rect(VTermRect dest, VTermRect source, void *user) {
       dest.end_col = source.end_col;
     }
   } else {
-    mark_rows(engine, source, !reuse_paint);
+    mark_rows(engine, source.start_row, source.end_row,
+              source.end_col == engine->columns, !reuse_paint);
   }
-  mark_rows(engine, dest, !reuse_paint);
+  mark_rows(engine, dest.start_row, dest.end_row, dest.end_col == engine->columns,
+            !reuse_paint);
   return 1;
 }
 
@@ -195,11 +226,9 @@ static int move_cursor(VTermPos cursor, VTermPos previous, int visible, void *us
   Engine *engine = user;
   engine->cursor = cursor;
   engine->cursor_visible = visible != 0;
-  mark_rows(engine, (VTermRect){previous.row, previous.row + 1, 0, engine->columns},
-            true);
+  mark_rows(engine, previous.row, previous.row + 1, true, true);
   if (cursor.row != previous.row) {
-    mark_rows(engine, (VTermRect){cursor.row, cursor.row + 1, 0, engine->columns},
-              true);
+    mark_rows(engine, cursor.row, cursor.row + 1, true, true);
   }
   return 1;
 }
@@ -570,6 +599,18 @@ static bool byte_array(zx_value bytes, size_t limit) {
   return true;
 }
 
+static bool write_packet(Engine *engine, const char *buffer, size_t length) {
+  size_t used = vterm_input_write(engine->vt, buffer, length);
+  vterm_screen_flush_damage(engine->screen);
+  return used == length && !engine->failed;
+}
+
+bool terminal_engine_write(int id, const char *bytes, size_t length) {
+  Engine *engine = lookup(id);
+  return engine && !engine->failed && length <= 65536 &&
+         write_packet(engine, bytes, length);
+}
+
 zx_value terminal_engine_feed(int id, zx_value bytes) {
   Engine *engine = lookup(id);
   if (!engine || engine->failed || !zxv_is_array(bytes) || zxv_length(bytes) > 65536) {
@@ -594,10 +635,9 @@ zx_value terminal_engine_feed(int id, zx_value bytes) {
     }
     buffer[i] = (char)byte;
   }
-  size_t used = vterm_input_write(engine->vt, buffer, length);
+  bool ok = write_packet(engine, buffer, length);
   free(buffer);
-  vterm_screen_flush_damage(engine->screen);
-  return zxv_boolean(used == length && !engine->failed);
+  return zxv_boolean(ok);
 }
 
 // The parser has already scrolled out the original viewport. Insert only
@@ -997,6 +1037,11 @@ zx_value terminal_engine_scroll(int id, int rows) {
   return zxv_boolean(true);
 }
 
+bool terminal_engine_direct_key(int id) {
+  Engine *engine = lookup(id);
+  return engine && !engine->failed && !engine->output_length;
+}
+
 zx_value terminal_engine_key(int id, zx_value name, int modifiers) {
   Engine *engine = lookup(id);
   if (!engine || engine->failed || !zxv_is_string(name) || modifiers < 0 ||
@@ -1008,32 +1053,37 @@ zx_value terminal_engine_key(int id, zx_value name, int modifiers) {
   // Named keys start at three UTF-16 units. Ordinary characters, including
   // a surrogate pair, need no conversion of the name tables to ZX strings.
   if (length >= 3) {
-    static const char *ignored[] = {
-        "Shift",       "Control",      "Alt",        "Meta",  "AltGraph",
-        "CapsLock",    "NumLock",      "ScrollLock", "Pause", "PrintScreen",
-        "ContextMenu", "Unidentified", "Dead"};
-    for (size_t i = 0; i < sizeof ignored / sizeof ignored[0]; i++) {
-      if (zxv_equal(name, zxv_string(ignored[i]))) {
-        return zxv_boolean(false);
+    // Convert the name table once. Keep actual encoding in the VT, where
+    // application cursor mode and the current modifiers are available.
+    static zx_value named;
+    if (!zxv_truth(named)) {
+      named = zxv_record(
+          "Enter", zxv_number(VTERM_KEY_ENTER), "Tab", zxv_number(VTERM_KEY_TAB),
+          "Backspace", zxv_number(VTERM_KEY_BACKSPACE), "Escape",
+          zxv_number(VTERM_KEY_ESCAPE), "ArrowUp", zxv_number(VTERM_KEY_UP),
+          "ArrowDown", zxv_number(VTERM_KEY_DOWN), "ArrowLeft",
+          zxv_number(VTERM_KEY_LEFT), "ArrowRight", zxv_number(VTERM_KEY_RIGHT),
+          "Insert", zxv_number(VTERM_KEY_INS), "Delete", zxv_number(VTERM_KEY_DEL),
+          "Home", zxv_number(VTERM_KEY_HOME), "End", zxv_number(VTERM_KEY_END),
+          "PageUp", zxv_number(VTERM_KEY_PAGEUP), "PageDown",
+          zxv_number(VTERM_KEY_PAGEDOWN));
+      zxv_set_prototype(named, zxv_null());
+      static const char *ignored[] = {
+          "Shift",       "Control",      "Alt",        "Meta",  "AltGraph",
+          "CapsLock",    "NumLock",      "ScrollLock", "Pause", "PrintScreen",
+          "ContextMenu", "Unidentified", "Dead"};
+      for (size_t i = 0; i < sizeof ignored / sizeof ignored[0]; i++) {
+        zxv_set(named, zxv_string(ignored[i]), zxv_number(VTERM_KEY_NONE));
       }
     }
-
-    static const struct {
-      const char *name;
-      VTermKey key;
-    } keys[] = {{"Enter", VTERM_KEY_ENTER},         {"Tab", VTERM_KEY_TAB},
-                {"Backspace", VTERM_KEY_BACKSPACE}, {"Escape", VTERM_KEY_ESCAPE},
-                {"ArrowUp", VTERM_KEY_UP},          {"ArrowDown", VTERM_KEY_DOWN},
-                {"ArrowLeft", VTERM_KEY_LEFT},      {"ArrowRight", VTERM_KEY_RIGHT},
-                {"Insert", VTERM_KEY_INS},          {"Delete", VTERM_KEY_DEL},
-                {"Home", VTERM_KEY_HOME},           {"End", VTERM_KEY_END},
-                {"PageUp", VTERM_KEY_PAGEUP},       {"PageDown", VTERM_KEY_PAGEDOWN}};
-
-    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
-      if (zxv_equal(name, zxv_string(keys[i].name))) {
-        vterm_keyboard_key(engine->vt, keys[i].key, modifiers);
-        return zxv_boolean(!engine->failed);
+    zx_value code = zxv_get(named, name);
+    if (zxv_is_number(code)) {
+      VTermKey key = (VTermKey)zxv_as_number(code);
+      if (key == VTERM_KEY_NONE) {
+        return zxv_boolean(false);
       }
+      vterm_keyboard_key(engine->vt, key, modifiers);
+      return zxv_boolean(!engine->failed);
     }
   }
   if (length >= 2 && length <= 3 && zxv_char_code(name, 0) == 'F') {
@@ -1752,6 +1802,25 @@ void terminal_engine_row_versions(int id, uint64_t versions[TERMINAL_ROW_LIMIT])
     }
     versions[y] = *version;
   }
+  engine->row_change.end_row = engine->offset ? -1 : 0;
+}
+
+bool terminal_engine_row_change(int id, uint64_t *latest, VTermRect *change) {
+  Engine *engine = lookup(id);
+  if (!engine || !*latest || *latest != engine->last_version || engine->offset) {
+    return false;
+  }
+  vterm_screen_flush_damage(engine->screen);
+  if (engine->row_change.end_row < 0) {
+    return false;
+  }
+  *change = engine->row_change;
+  if (change->end_row) {
+    *latest = ++engine->last_version;
+    engine->versions[change->start_row] = *latest;
+    engine->row_change.end_row = 0;
+  }
+  return true;
 }
 
 bool terminal_engine_wrapped(int id, int row) {
