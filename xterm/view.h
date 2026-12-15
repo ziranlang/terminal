@@ -49,7 +49,7 @@ static zx_value blink_frame(zx_value term, zx_value args) {
 
 #include "rows.h"
 
-static zx_value cell_style(XTerm *t, ViewRow *row, VTermScreenCell *cell, int x) {
+static zx_value cell_style(XTerm *t, ViewRow *row, const VTermScreenCell *cell, int x) {
   const RowOverlay *overlay = &row->overlay;
   int fg = color_number(cell->fg), bg = color_number(cell->bg);
   if (fg >= 0 && fg < 8 && cell->attrs.bold &&
@@ -169,22 +169,29 @@ static bool same_pen(const VTermScreenCell *a, const VTermScreenCell *b) {
 static zx_value build_row(XTerm *t, ViewRow *row, int y) {
   zx_value runs = zxv_array(), style = zxv_string(""), text = zxv_string("");
   int offset = 0, last_flags = -1;
-  VTermScreenCell previous = {0};
+  // Export once per invalidated row. Resolving each column independently also
+  // copied its complete grapheme and pen into a temporary cell each time.
+  const VTermScreenCell *cells =
+      terminal_engine_row(t->id, y, t->view->cells, t->view->columns);
+  if (!cells) {
+    zxv_throw(zxv_string("Invalid terminal viewport row"));
+  }
+  const VTermScreenCell *previous = cells;
+  bool has_joins = u_length(row->joins) != 0;
+  bool decorated = u_length(row->decorations) != 0;
   RowOverlay *o = &row->overlay;
   memset(row->styles, 0, sizeof row->styles);
   for (int x = 0; x < t->state->cols; x++) {
-    VTermScreenCell cell;
-    terminal_engine_cell(t->id, y, x, &cell);
-    if (cell.chars[0] == UINT32_MAX) {
+    const VTermScreenCell *cell = &cells[x];
+    if (cell->chars[0] == UINT32_MAX) {
       continue;
     }
-    bool joined = joined_at(row->joins, offset);
+    bool joined = has_joins && joined_at(row->joins, offset);
     int flags = joined | ((x >= o->start && x < o->end) << 1) |
                 ((x >= o->hover_start && x < o->hover_end) << 2) |
                 ((o->shape && x == o->cursor) << 3);
-    if (flags != last_flags || u_length(row->decorations) ||
-        !same_pen(&previous, &cell)) {
-      zx_value next = cell_style(t, row, &cell, x);
+    if (flags != last_flags || decorated || !same_pen(previous, cell)) {
+      zx_value next = cell_style(t, row, cell, x);
       if (joined) {
         next = u_suffix(next, ";font-variant-ligatures:common-ligatures contextual");
       }
@@ -196,8 +203,13 @@ static zx_value build_row(XTerm *t, ViewRow *row, int y) {
       previous = cell;
       last_flags = flags;
     }
-    zx_value glyph = cell.chars[0] ? terminal_engine_text(&cell) : zxv_char(160);
-    offset += u_length(glyph);
+    uint32_t code = cell->chars[0];
+    zx_value glyph = !code                               ? zxv_char(160)
+                     : code <= 0xffff && !cell->chars[1] ? zxv_char(code)
+                                                         : terminal_engine_text(cell);
+    if (has_joins) {
+      offset += u_length(glyph);
+    }
     text = zxv_concat(text, glyph);
   }
   span(runs, text, style);

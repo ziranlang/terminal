@@ -18,6 +18,10 @@ int terminal_engine_trimmed(int id);
 void terminal_engine_row_versions(int id, uint64_t versions[TERMINAL_ROW_LIMIT]);
 bool terminal_engine_wrapped(int id, int row);
 void terminal_engine_cell(int id, int row, int column, VTermScreenCell *cell);
+// A row is borrowed until the next engine mutation. Supply one viewport-width
+// buffer for live cells, compressed history and history predating a resize.
+const VTermScreenCell *terminal_engine_row(int id, int row, VTermScreenCell *buffer,
+                                           int columns);
 zx_value terminal_engine_text(const VTermScreenCell *cell);
 void terminal_engine_clear_history(int id);
 void terminal_engine_range(int id, int first, int last);

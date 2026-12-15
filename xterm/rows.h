@@ -31,6 +31,7 @@ typedef struct {
 
 typedef struct XTermView {
   ViewRow *rows;
+  VTermScreenCell *cells;
   uint64_t latest;
   int count, columns, joiner_id, joiner_count;
   bool updating, changed, decorated;
@@ -44,6 +45,7 @@ typedef struct XTermView {
 
 static void destroy_view(XTerm *t) {
   if (t->view) {
+    free(t->view->cells);
     free(t->view->rows);
     free(t->view);
   }
@@ -224,6 +226,14 @@ static void reconcile_rows(XTerm *t) {
     }
   }
   view->latest = latest;
+  if (columns != view->columns) {
+    VTermScreenCell *cells = malloc((size_t)columns * sizeof *cells);
+    if (!cells) {
+      zxv_throw(zxv_string("Cannot allocate terminal row buffer"));
+    }
+    free(view->cells);
+    view->cells = cells;
+  }
   if (resize || moved) {
     ViewRow *rows = calloc(count, sizeof *rows);
     if (!rows) {

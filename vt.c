@@ -1004,34 +1004,38 @@ zx_value terminal_engine_key(int id, zx_value name, int modifiers) {
     return zxv_boolean(false);
   }
 
-  static const char *ignored[] = {
-      "Shift",       "Control",      "Alt",        "Meta",  "AltGraph",
-      "CapsLock",    "NumLock",      "ScrollLock", "Pause", "PrintScreen",
-      "ContextMenu", "Unidentified", "Dead"};
-  for (size_t i = 0; i < sizeof ignored / sizeof ignored[0]; i++) {
-    if (zxv_equal(name, zxv_string(ignored[i]))) {
-      return zxv_boolean(false);
-    }
-  }
-
-  static const struct {
-    const char *name;
-    VTermKey key;
-  } keys[] = {{"Enter", VTERM_KEY_ENTER},         {"Tab", VTERM_KEY_TAB},
-              {"Backspace", VTERM_KEY_BACKSPACE}, {"Escape", VTERM_KEY_ESCAPE},
-              {"ArrowUp", VTERM_KEY_UP},          {"ArrowDown", VTERM_KEY_DOWN},
-              {"ArrowLeft", VTERM_KEY_LEFT},      {"ArrowRight", VTERM_KEY_RIGHT},
-              {"Insert", VTERM_KEY_INS},          {"Delete", VTERM_KEY_DEL},
-              {"Home", VTERM_KEY_HOME},           {"End", VTERM_KEY_END},
-              {"PageUp", VTERM_KEY_PAGEUP},       {"PageDown", VTERM_KEY_PAGEDOWN}};
-
-  for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
-    if (zxv_equal(name, zxv_string(keys[i].name))) {
-      vterm_keyboard_key(engine->vt, keys[i].key, modifiers);
-      return zxv_boolean(!engine->failed);
-    }
-  }
   size_t length = (size_t)zxv_length(name);
+  // Named keys start at three UTF-16 units. Ordinary characters, including
+  // a surrogate pair, need no conversion of the name tables to ZX strings.
+  if (length >= 3) {
+    static const char *ignored[] = {
+        "Shift",       "Control",      "Alt",        "Meta",  "AltGraph",
+        "CapsLock",    "NumLock",      "ScrollLock", "Pause", "PrintScreen",
+        "ContextMenu", "Unidentified", "Dead"};
+    for (size_t i = 0; i < sizeof ignored / sizeof ignored[0]; i++) {
+      if (zxv_equal(name, zxv_string(ignored[i]))) {
+        return zxv_boolean(false);
+      }
+    }
+
+    static const struct {
+      const char *name;
+      VTermKey key;
+    } keys[] = {{"Enter", VTERM_KEY_ENTER},         {"Tab", VTERM_KEY_TAB},
+                {"Backspace", VTERM_KEY_BACKSPACE}, {"Escape", VTERM_KEY_ESCAPE},
+                {"ArrowUp", VTERM_KEY_UP},          {"ArrowDown", VTERM_KEY_DOWN},
+                {"ArrowLeft", VTERM_KEY_LEFT},      {"ArrowRight", VTERM_KEY_RIGHT},
+                {"Insert", VTERM_KEY_INS},          {"Delete", VTERM_KEY_DEL},
+                {"Home", VTERM_KEY_HOME},           {"End", VTERM_KEY_END},
+                {"PageUp", VTERM_KEY_PAGEUP},       {"PageDown", VTERM_KEY_PAGEDOWN}};
+
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+      if (zxv_equal(name, zxv_string(keys[i].name))) {
+        vterm_keyboard_key(engine->vt, keys[i].key, modifiers);
+        return zxv_boolean(!engine->failed);
+      }
+    }
+  }
   if (length >= 2 && length <= 3 && zxv_char_code(name, 0) == 'F') {
     int function = 0;
     for (size_t i = 1; i < length; i++) {
@@ -1762,6 +1766,16 @@ void terminal_engine_cell(int id, int row, int column, VTermScreenCell *cell) {
   if (engine) {
     get_cell(engine, (Point){row - terminal_engine_base(id), column}, cell);
   }
+}
+
+const VTermScreenCell *terminal_engine_row(int id, int row, VTermScreenCell *buffer,
+                                           int columns) {
+  Engine *engine = lookup(id);
+  if (!engine || !buffer || columns != engine->columns || row < 0) {
+    return NULL;
+  }
+  int relative = row - terminal_engine_base(id);
+  return relative < engine->rows ? paint_row(engine, relative, buffer) : NULL;
 }
 
 zx_value terminal_engine_text(const VTermScreenCell *cell) {
