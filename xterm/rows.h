@@ -37,7 +37,7 @@ typedef struct XTermView {
   VTermScreenCell *cells;
   uint64_t latest;
   int count, columns, joiner_id, joiner_count;
-  bool updating, changed, decorated, simple;
+  bool updating, changed, decorated, simple, pending_frame;
   int cursor_row;
   VTermRect patch;
   zx_value nodes;

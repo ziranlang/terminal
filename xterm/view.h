@@ -35,18 +35,6 @@ static bool blink_enabled(XTerm *t) {
                          : zxv_truth(u_get(t->options, "cursorBlink"));
 }
 
-static zx_value blink_frame(zx_value term, zx_value args) {
-  XTerm *t = instance(term);
-  if (!t) {
-    return zxv_boolean(0);
-  }
-  bool hidden =
-      t->focused && blink_enabled(t) && ((long long)u_at_number(args, 0) / 600) % 2;
-  bool changed = hidden != t->blink_hidden;
-  t->blink_hidden = hidden;
-  return zxv_boolean(changed);
-}
-
 #include "rows.h"
 
 static zx_value cell_style(XTerm *t, ViewRow *row, const VTermScreenCell *cell, int x) {
@@ -473,6 +461,7 @@ static zx_value screen_rows(zx_value term, zx_value args) {
   if (t->synchronized || view->updating) {
     return t->cached_rows;
   }
+  view->pending_frame = false;
   t->depth++;
   refresh_options(t);
   update_view(t, false);
@@ -508,6 +497,42 @@ static zx_value screen_rows(zx_value term, zx_value args) {
   return result;
 }
 
+static zx_value blink_frame(zx_value term, zx_value args) {
+  XTerm *t = instance(term);
+  if (!t) {
+    return zxv_boolean(0);
+  }
+  bool hidden =
+      t->focused && blink_enabled(t) && ((long long)u_at_number(args, 0) / 600) % 2;
+  bool changed = hidden != t->blink_hidden;
+  t->blink_hidden = hidden;
+  // A write may land in an ancestor's frame callback. Publish a local
+  // text change when the VT reconciled exactly one existing row.
+  if (!changed && t->view && t->view->pending_frame && !t->synchronized &&
+      !t->view->updating && t->view->simple && !t->end && !u_length(t->joiners) &&
+      !u_length(t->decorations)) {
+    zx_value before = t->cached_rows;
+    zx_value after = screen_rows(term, args);
+    t = instance(term);
+    if (!t || !t->view) {
+      return zxv_boolean(1);
+    }
+    if (zxv_equal(before, after)) {
+      return zxv_boolean(0);
+    }
+    VTermRect patch = t->view->patch;
+    if (patch.end_row && u_length(before) == u_length(after)) {
+      int y = patch.start_row;
+      return zxv_record("textRow", zxv_number(y), "previousRuns",
+                        u_get(u_at(before, y), "nativeMemo"), "runs",
+                        u_get(u_at(after, y), "nativeMemo"));
+    }
+    return zxv_boolean(1);
+  }
+  return zxv_boolean(changed ||
+                     (t->view && t->view->pending_frame && !t->synchronized));
+}
+
 static void render(XTerm *t, int first, int last) {
   if (t->view) {
     t->view->simple = false;
@@ -521,6 +546,9 @@ static void render(XTerm *t, int first, int last) {
 }
 
 static void render_changes(XTerm *t) {
+  if (t->view) {
+    t->view->pending_frame = true;
+  }
   if (t->view && (u_length(t->joiners) || u_length(t->decorations) ||
                   u_length(u_get(t->events, "onRender")))) {
     update_view(t, true);
