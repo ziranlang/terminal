@@ -168,6 +168,9 @@ static bool same_pen(const VTermScreenCell *a, const VTermScreenCell *b) {
 
 static zx_value row_node(zx_value runs) {
   zx_value node = u_node("div", "xterm-row", runs);
+  // A new row always owns a fresh run list. Its identity also invalidates
+  // retained native spans on cursor, selection, theme and text changes.
+  zxv_set(node, zxv_string("nativeMemo"), runs);
   u_attr(node, "style", zxv_string("white-space:pre;flex-shrink:0"));
   return node;
 }
