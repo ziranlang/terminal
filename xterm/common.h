@@ -28,6 +28,8 @@ typedef struct {
   zx_value selection, cached_rows;
   struct XTermView *view;
   int start, end, anchor, joiner_id, serial, cursor_style, depth;
+  double last_press;
+  int clicks;
   bool reverse_wrap, synchronized, x10, pixel_mouse, blink_hidden, writing, disposed,
       focused, dragging, check_extended;
   char *fragment;

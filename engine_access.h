@@ -32,6 +32,7 @@ const VTermScreenCell *terminal_engine_row(int id, int row, VTermScreenCell *buf
                                            int columns);
 zx_value terminal_engine_text(const VTermScreenCell *cell);
 void terminal_engine_clear_history(int id);
+bool terminal_engine_selected_range(int id, int *first, int *last);
 void terminal_engine_range(int id, int first, int last);
 void terminal_engine_suppress_history(int id, bool suppress);
 #endif

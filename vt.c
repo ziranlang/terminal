@@ -1858,6 +1858,19 @@ void terminal_engine_clear_history(int id) {
   }
 }
 
+bool terminal_engine_selected_range(int id, int *first, int *last) {
+  Engine *engine = lookup(id);
+  if (!engine || !engine->selected) {
+    return false;
+  }
+  int base = terminal_engine_base(id);
+  int a = (engine->anchor.row + base) * engine->columns + engine->anchor.column;
+  int b = (engine->caret.row + base) * engine->columns + engine->caret.column;
+  *first = a < b ? a : b;
+  *last = (a < b ? b : a) + 1;
+  return true;
+}
+
 void terminal_engine_range(int id, int first, int last) {
   Engine *engine = lookup(id);
   if (!engine) {

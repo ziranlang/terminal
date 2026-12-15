@@ -267,5 +267,6 @@ static void set_selection(XTerm *t, int first, int last) {
                               zxv_number((last - 1) / cols));
     t->selection = zxv_record("start", start, "end", end);
   }
+  render_changes(t);
   emit(t, "onSelectionChange", zxv_undefined());
 }

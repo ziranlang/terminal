@@ -729,10 +729,25 @@ static zx_value dispatch_view(XTerm *t, zx_value context, zx_value args) {
     drain(t, t->state->mouse_protocol == MOUSE_X10);
     return zxv_boolean(1);
   }
+  int viewport_row = y;
   y += terminal_engine_base(t->id) - terminal_engine_offset(t->id);
   int pos = y * t->state->cols + x;
   if (op == DOWN_EVENT) {
+    double now = zxv_now();
+    t->clicks = pos == t->anchor && now - t->last_press < 400 && t->clicks < 3
+                    ? t->clicks + 1
+                    : 1;
+    t->last_press = now;
     t->anchor = pos;
+    if (t->clicks > 1) {
+      int first, last;
+      terminal_engine_select(t->id, viewport_row, x, t->clicks == 2 ? 6 : 7);
+      if (terminal_engine_selected_range(t->id, &first, &last)) {
+        t->dragging = false;
+        set_selection(t, first, last);
+        return zxv_boolean(1);
+      }
+    }
     t->dragging = true;
     set_selection(t, 0, 0);
   }
@@ -741,8 +756,11 @@ static zx_value dispatch_view(XTerm *t, zx_value context, zx_value args) {
   }
   if ((op == MOVE_EVENT || op == UP_EVENT) && t->dragging) {
     if (t->anchor != pos) {
+      t->clicks = 0;
       set_selection(t, pos < t->anchor ? pos : t->anchor,
                     (pos < t->anchor ? t->anchor : pos) + 1);
+    } else {
+      set_selection(t, 0, 0);
     }
     if (op == UP_EVENT) {
       t->dragging = false;
