@@ -729,6 +729,11 @@ static zx_value dispatch_view(XTerm *t, zx_value context, zx_value args) {
     drain(t, t->state->mouse_protocol == MOUSE_X10);
     return zxv_boolean(1);
   }
+  // Secondary buttons belong to the host context-menu/clipboard gesture.
+  // Process VT mouse reporting above, but never replace a text selection.
+  if ((op == DOWN_EVENT || op == UP_EVENT || op == CLICK_EVENT) && button != 1) {
+    return zxv_boolean(1);
+  }
   int viewport_row = y;
   y += terminal_engine_base(t->id) - terminal_engine_offset(t->id);
   int pos = y * t->state->cols + x;
