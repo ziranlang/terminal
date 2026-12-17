@@ -95,9 +95,7 @@ export declare const colors: (
   ambiguous: boolean
 ) => boolean;
 export declare const linkAt: (id: number, row: number, column: number) => string | null;
-export declare const info: (
-  id: number
-) => {
+export declare const info: (id: number) => {
   title: string;
   rows: number;
   columns: number;
