@@ -13,18 +13,16 @@ static zx_value unicode_properties(zx_value codepoint, zx_value preceding) {
 /* Terminal is callable by Lua and C and constructible by TypeScript. Its
  * shared localizations belong to the constructor, not individual screens. */
 static void zx_module_init(void) {
-  zxv_types("./xterm.types.d.ts");
   zxv_load("./engine");
   zx_value constructor = zxv_import("./xterm/entry.c", "xterm_create");
   zx_value labels = zxv_call0(zxv_import("./xterm/entry.c", "xterm_strings"));
   zxv_set(constructor, zxv_string("strings"), labels);
   zxv_export(
-      "Terminal", constructor,
-      "{ new (options?: TerminalOptions): Terminal; strings: ILocalizableStrings }");
+      "Terminal", constructor);
   zx_value provider =
       zxv_record("version", zxv_string("15.1"), "wcwidth", zxv_callback(unicode_width),
                  "charProperties", zxv_callback(unicode_properties));
-  zxv_export("unicode15", provider, "IUnicodeVersionProvider");
-  zxv_export("strings", labels, "ILocalizableStrings");
-  zxv_export("create", constructor, "(options?: TerminalOptions) => Terminal");
+  zxv_export("unicode15", provider);
+  zxv_export("strings", labels);
+  zxv_export("create", constructor);
 }
