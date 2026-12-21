@@ -253,7 +253,7 @@ zx_value terminal_poll(zx_value pool, zx_value id) {
       budget *= 2;
     }
     if (used < length) {
-      field(read, "bytes", zxv_method1(bytes, "slice", zxv_number(used)));
+      field(read, "bytes", zxv_units_after(bytes, used));
       pending = true;
       break;
     }

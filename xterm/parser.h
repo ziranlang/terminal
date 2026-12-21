@@ -340,7 +340,9 @@ static int csi(const char *leader, const long *args, int count, const char *mid,
       u_push(t->title_stack, t->title);
     }
     if (p == 23 && zxv_truth(u_get(opts, "popTitle")) && u_length(t->title_stack)) {
-      title_changed(t, zxv_method0(t->title_stack, "pop"));
+      title_changed(t, u_at(zxv_splice(t->title_stack, u_length(t->title_stack) - 1, 1,
+                                       zxv_undefined()),
+                            0));
     }
     if (p == 18 && zxv_truth(u_get(opts, "getWinSizeChars"))) {
       send(t, u_number_suffix(u_pixels("\033[8;", s->rows, ";"), s->cols, "t"), false);

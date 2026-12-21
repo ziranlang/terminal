@@ -64,8 +64,10 @@ static int clamp(int n, int low, int high) {
   return n < low ? low : n > high ? high : n;
 }
 
+/* The code units of a string, or the items of an array, from FIRST up to END. */
 static zx_value part(zx_value s, int first, int end) {
-  return zxv_method2(s, "slice", zxv_number(first), zxv_number(end));
+  return zxv_is_string(s) ? zxv_units(s, first, end - first)
+                          : zxv_range(s, first, end - first);
 }
 
 static void merge(zx_value dest, zx_value src) {
@@ -82,7 +84,7 @@ static void merge(zx_value dest, zx_value src) {
 static void remove_item(zx_value items, zx_value item) {
   for (int i = 0; i < (int)u_length(items); i++) {
     if (zxv_equal(u_at(items, i), item)) {
-      zxv_method2(items, "splice", zxv_number(i), zxv_number(1));
+      zxv_splice(items, i, 1, zxv_undefined());
       break;
     }
   }
@@ -98,7 +100,7 @@ static zx_value dispose_entry(zx_value context, zx_value args) {
     }
     zx_value listeners = u_get(item, "_dispose");
     while (u_length(listeners)) {
-      zx_value listener = zxv_method0(listeners, "shift");
+      zx_value listener = u_at(zxv_splice(listeners, 0, 1, zxv_undefined()), 0);
       zxv_call0(u_get(listener, "callback"));
     }
   }

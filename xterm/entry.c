@@ -95,9 +95,8 @@ static zx_value dispatch(XTerm *t, zx_value context, zx_value args) {
     send(t, value, !zxv_equal(u_at(args, 1), zxv_boolean(0)));
     break;
   case PASTE: {
-    zx_value data =
-        zxv_method2(value, "replaceAll", zxv_string("\r\n"), zxv_string("\r"));
-    data = zxv_method2(data, "replaceAll", zxv_string("\n"), zxv_string("\r"));
+    zx_value data = zxv_replace_all(value, zxv_string("\r\n"), zxv_string("\r"));
+    data = zxv_replace_all(data, zxv_string("\n"), zxv_string("\r"));
     if (t->state->mode.bracketpaste &&
         !zxv_truth(u_get(t->options, "ignoreBracketedPasteMode"))) {
       data = u_suffix(zxv_concat(zxv_string("\033[200~"), data), "\033[201~");

@@ -259,7 +259,7 @@ static void process_writes(XTerm *t, bool resume) {
     if (t->suspended.waiting) {
       return;
     }
-    zxv_method0(t->queue, "shift");
+    zxv_splice(t->queue, 0, 1, zxv_undefined());
     if (u_is_function(u_at(packet, 1))) {
       zxv_call0(u_at(packet, 1));
     }
@@ -290,7 +290,8 @@ static void destroy(XTerm *t) {
   dispose_all(t->links);
   dispose_all(t->handlers);
   while (u_length(t->addons)) {
-    zx_value addon = zxv_method0(t->addons, "pop");
+    zx_value addon =
+        u_at(zxv_splice(t->addons, u_length(t->addons) - 1, 1, zxv_undefined()), 0);
     zxv_call0(u_get(addon, "dispose"));
   }
   terminal_engine_close(t->id);

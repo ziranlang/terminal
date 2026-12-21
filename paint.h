@@ -99,7 +99,7 @@ static int paint_run(Engine *engine, const TerminalPaint *paint,
   }
   paint_command(commands, TERMINAL_PAINT_TEXT, x, y, count * paint->cw, paint->ch, fg,
                 bold && paint->bold ? 700 : 400, italic,
-                zxv_method1(letters, "join", zxv_string("")));
+                zxv_join_items(letters, zxv_string("")));
   return count;
 }
 
@@ -186,7 +186,7 @@ static void copy_commands(zx_value dest, zx_value source, size_t first, int dy) 
   size_t count = (size_t)zxv_length(source);
   for (size_t i = first; i < count; i++) {
     zx_value command = zxv_get(source, zxv_number(i));
-    zx_value copy = zxv_method1(command, "slice", zxv_number(0));
+    zx_value copy = zxv_range(command, 0, zxv_length(command));
     double y = zxv_as_number(zxv_get(command, zxv_number(2)));
     zxv_set(copy, zxv_number(2), zxv_number(y + dy));
     zxv_set(dest, zxv_number(zxv_length(dest)), copy);

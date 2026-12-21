@@ -120,7 +120,8 @@ static void prepare_bytes(XTerm *t, zx_value bytes) {
       u_push(joined, zxv_number(t->carry[i]));
     }
     t->carry_length = 0;
-    bytes = zxv_method1(joined, "concat", bytes);
+    zxv_splice(joined, zxv_length(joined), 0, bytes);
+    bytes = joined;
   }
   int n = (int)zxv_length(bytes);
   for (int i = 0; i < n; i++) {

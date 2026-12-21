@@ -142,7 +142,7 @@ static zx_value line_method(zx_value context, zx_value args) {
     read_cell(t, alt, row, col, &cell);
     u_push(text, cell.chars[0] ? terminal_engine_text(&cell) : zxv_string(" "));
   }
-  return zxv_method1(text, "join", zxv_string(""));
+  return zxv_join_items(text, zxv_string(""));
 }
 
 static zx_value buffer_method(zx_value context, zx_value args) {

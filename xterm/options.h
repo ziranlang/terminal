@@ -169,7 +169,7 @@ static int parse_color(zx_value text) {
 }
 
 static int color_sequence(XTerm *t, int command, zx_value text) {
-  zx_value fields = zxv_method1(text, "split", zxv_string(";"));
+  zx_value fields = zxv_split(text, zxv_string(";"));
   bool indexed = command == 4 || command == 104;
   if (indexed) {
     t->check_extended = true;

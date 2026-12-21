@@ -721,7 +721,7 @@ static int scroll_octets(Engine *engine, zx_value bytes, int budget) {
   if (engine->rows < 2 || engine->alternate) {
     return 0;
   }
-  zx_value lines = zxv_method1(bytes, "split", zxv_string("\r\n"));
+  zx_value lines = zxv_split(bytes, zxv_string("\r\n"));
   int complete = (int)zxv_length(lines) - 1;
   int first = engine->rows - engine->cursor.row;
   int end = complete - (engine->rows - 1);
@@ -1337,6 +1337,14 @@ static zx_value ascii_history(const Engine *engine, int row) {
   return text;
 }
 
+/* TEXT padded with spaces to WIDTH code units, like a JavaScript padEnd. */
+static zx_value pad_end(zx_value text, double width) {
+  double length = zxv_length(text);
+  return length >= width
+             ? text
+             : zxv_concat(text, zxv_repeat(zxv_string(" "), width - length));
+}
+
 zx_value terminal_engine_selection(int id) {
   Engine *engine = lookup(id);
   if (!engine || !engine->selected) {
@@ -1356,10 +1364,10 @@ zx_value terminal_engine_selection(int id) {
     zx_value line = ascii_history(engine, row);
     if (zxv_is_string(line)) {
       if (wrapped) {
-        line = zxv_method1(line, "padEnd", zxv_number(end));
+        line = pad_end(line, end);
       }
       if (begin || end < zxv_length(line)) {
-        line = zxv_method2(line, "slice", zxv_number(begin), zxv_number(end));
+        line = zxv_units(line, begin, end - begin);
       }
     } else {
       line = zxv_string("");
@@ -1375,7 +1383,7 @@ zx_value terminal_engine_selection(int id) {
         length--;
       }
       if (length < zxv_length(line)) {
-        line = zxv_method2(line, "slice", zxv_number(0), zxv_number(length));
+        line = zxv_units(line, 0, length);
       }
       if (row < last.row) {
         line = zxv_concat(line, zxv_string("\n"));
@@ -1383,7 +1391,7 @@ zx_value terminal_engine_selection(int id) {
     }
     zxv_set(lines, zxv_number(row - start), line);
   }
-  return zxv_method1(lines, "join", zxv_string(""));
+  return zxv_join_items(lines, zxv_string(""));
 }
 
 zx_value terminal_engine_find(int id, zx_value query, int direction) {
@@ -1408,7 +1416,7 @@ zx_value terminal_engine_find(int id, zx_value query, int direction) {
     int width = row_width(engine, row);
     if (zxv_is_string(text)) {
       if (zxv_char_code(needle, zxv_length(needle) - 1) == ' ') {
-        text = zxv_method1(text, "padEnd", zxv_number(width));
+        text = pad_end(text, width);
       }
       if (!sensitive) {
         text = zxv_method0(text, "toLowerCase");
@@ -1430,9 +1438,8 @@ zx_value terminal_engine_find(int id, zx_value query, int direction) {
         }
       }
     }
-    double match =
-        zxv_as_number(direction < 0 ? zxv_method1(text, "lastIndexOf", needle)
-                                    : zxv_method1(text, "indexOf", needle));
+    double match = direction < 0 ? zxv_find_last(text, needle, zxv_length(text))
+                                 : zxv_find(text, needle, 0);
     if (match >= 0) {
       int start = (int)match;
       int end = start + (int)zxv_length(needle) - 1;
@@ -1566,13 +1573,13 @@ zx_value terminal_engine_link(int id, int row, int column) {
 
   int scheme = -1, scheme_length = 0;
   for (size_t at = 0; at <= pointer; at++) {
-    zx_value suffix = zxv_method1(token, "slice", zxv_number(at));
-    if (zxv_truth(zxv_method1(suffix, "startsWith", zxv_string("https://")))) {
+    zx_value suffix = zxv_units_after(token, at);
+    if (zxv_starts_with(suffix, zxv_string("https://"))) {
       scheme = (int)at;
       scheme_length = 8;
       break;
     }
-    if (zxv_truth(zxv_method1(suffix, "startsWith", zxv_string("http://")))) {
+    if (zxv_starts_with(suffix, zxv_string("http://"))) {
       scheme = (int)at;
       scheme_length = 7;
       break;
@@ -1601,7 +1608,7 @@ zx_value terminal_engine_link(int id, int row, int column) {
       stop--;
     }
     if (stop > (size_t)scheme + scheme_length && pointer < stop) {
-      return zxv_method2(token, "slice", zxv_number(scheme), zxv_number(stop));
+      return zxv_units(token, scheme, stop - scheme);
     }
     return zxv_null();
   }
@@ -1622,11 +1629,11 @@ zx_value terminal_engine_link(int id, int row, int column) {
     }
     to++;
   }
-  zx_value email = zxv_method2(token, "slice", zxv_number(from), zxv_number(to));
-  double at = zxv_as_number(zxv_method1(email, "indexOf", zxv_string("@")));
-  double dot = zxv_as_number(zxv_method1(email, "lastIndexOf", zxv_string(".")));
+  zx_value email = zxv_units(token, from, to - from);
+  double at = zxv_find(email, zxv_string("@"), 0);
+  double dot = zxv_find_last(email, zxv_string("."), zxv_length(email));
   if (at > 0 && dot > at + 1 && dot + 1 < zxv_length(email) &&
-      zxv_as_number(zxv_method1(email, "lastIndexOf", zxv_string("@"))) == at) {
+      zxv_find_last(email, zxv_string("@"), zxv_length(email)) == at) {
     return zxv_concat(zxv_string("mailto:"), email);
   }
   return zxv_null();
