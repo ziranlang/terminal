@@ -1,5 +1,5 @@
 // Generated from the ZX01 image descriptor table.
-export declare function redraw(arg0: number): any;
+export declare function redraw(arg0: number): unknown;
 
 export declare function info(arg0: number): any;
 
@@ -58,6 +58,6 @@ export declare function resize(arg0: number, arg1: number, arg2: number): any;
 
 export declare function feed(arg0: number, arg1: any): any;
 
-export declare function close(arg0: number): any;
+export declare function close(arg0: number): unknown;
 
 export declare function create(arg0: number, arg1: number, arg2: number): number;
