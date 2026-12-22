@@ -86,9 +86,7 @@ export interface ScreenState {
 
 export declare function redraw(arg0: number): void;
 
-export declare function info(
-  arg0: number
-): {
+export declare function info(arg0: number): {
   title: string;
   rows: number;
   columns: number;
