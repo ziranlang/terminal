@@ -165,7 +165,8 @@ static void scroll_to(XTerm *t, int row);
 static void set_focus(XTerm *t, bool focus);
 static zx_value open_view(XTerm *t, zx_value parent);
 static void reset_terminal(XTerm *t);
-static zx_value resume_handler(zx_value term, zx_value args);
+static zx_value resume_handler(zx_value term, zx_value result);
+static zx_value failed_handler(zx_value term, zx_value error);
 static void destroy(XTerm *t);
 static void leave_link(XTerm *t, zx_value event);
 

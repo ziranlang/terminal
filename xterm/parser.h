@@ -39,7 +39,8 @@ static bool handle(XTerm *t, int kind, zx_value id, zx_value args) {
           pending->waiting = true;
           pending->kind = kind;
           pending->index = i;
-          zxv_method1(response, "then", zxv_bind(resume_handler, t->term));
+          zxv_awaitable_react(response, zxv_callback(resume_handler),
+                              zxv_callback(failed_handler), t->term);
           return true;
         }
         if (u_is(u_at(info, 0), "rejected")) {

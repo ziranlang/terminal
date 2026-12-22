@@ -268,12 +268,18 @@ static void process_writes(XTerm *t, bool resume) {
   t->writing = false;
 }
 
-static zx_value resume_handler(zx_value term, zx_value args) {
+static zx_value failed_handler(zx_value term, zx_value error) {
+  (void)term;
+  zxv_throw(error);
+  return zxv_undefined();
+}
+
+static zx_value resume_handler(zx_value term, zx_value result) {
   XTerm *t = instance(term);
   if (t && !t->disposed && t->suspended.waiting) {
     t->depth++;
     t->suspended.waiting = false;
-    if (!zxv_truth(u_at(args, 0))) {
+    if (!zxv_truth(result)) {
       continue_command(t);
     }
     if (!t->suspended.waiting) {
