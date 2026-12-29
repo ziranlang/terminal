@@ -193,6 +193,11 @@ the next process. The first call lets later messages wake the UI loop, and
 which only the user can open. Each `TAIJI_ROOT` has its own groups. A moved
 session reports its exit status on Linux 6.15 or later, and 255 on older kernels.
 
+`startProgram(argv,directory)` starts a program without a terminal, such as
+another window. It returns an empty text, or the reason when it cannot start.
+Under `TAIJI_ROOT` the words are a guest command and `directory` a guest folder.
+Taiji's own shell runs it, so the call cannot name a host program.
+
 Under `TAIJI_ROOT`, `cwd` is an absolute guest path. An empty `cwd` uses
 `TAIJI_DIRECTORY`. The child receives its own `TAIJI_DIRECTORY` and a
 nonblocking `TAIJI_DIRECTORY_FD` Unix datagram socket. The shell sets

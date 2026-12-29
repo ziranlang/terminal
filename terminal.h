@@ -29,6 +29,7 @@ typedef struct {
 } Terminal;
 
 bool terminal_spawn(Terminal *);
+char *terminal_start(char **argv, const char *directory);
 bool terminal_foreground(Terminal *);
 bool terminal_signal(Terminal *, int);
 bool terminal_encoding(Terminal *, const char *name);

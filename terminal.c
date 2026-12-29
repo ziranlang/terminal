@@ -39,6 +39,8 @@ static void zx_module_init(void) {
       "export declare const moveSession: (pool: SessionPool, id: number, group: "
       "string, "
       "text: string) => boolean;\n"
+      "export declare const startProgram: (argv: string[], directory: string) => "
+      "string;\n"
       "export declare const setEncoding: (pool: SessionPool, id: number, name: string) "
       "=> boolean;\n"
       "export declare const encodable: (pool: SessionPool, id: number, text: string) "
@@ -104,6 +106,7 @@ static void zx_module_init(void) {
   zxv_export("receiveMessage", zxv_import("./client.c", "terminal_receive_message"));
   zxv_export("sendMessage", zxv_import("./client.c", "terminal_send_message"));
   zxv_export("moveSession", zxv_import("./client.c", "terminal_move_session"));
+  zxv_export("startProgram", zxv_import("./client.c", "terminal_start_program"));
   zxv_export("setEncoding", zxv_import("./client.c", "terminal_set_encoding"));
   zxv_export("encodable", zxv_import("./client.c", "terminal_encodable"));
   zxv_export("reset", zxv_import("./client.c", "terminal_reset"));

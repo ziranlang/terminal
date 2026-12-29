@@ -149,6 +149,8 @@ export declare function setEncoding(
   arg2: string
 ): boolean;
 
+export declare function startProgram(arg0: string[], arg1: string): string;
+
 export declare function moveSession(
   arg0: SessionPool,
   arg1: number,

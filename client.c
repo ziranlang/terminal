@@ -353,6 +353,13 @@ zx_value terminal_send_message(zx_value group, zx_value text) {
   return true_result(request(TERMINAL_PORT_SEND, args, 2));
 }
 
+// Start a program without a terminal, such as another window. The result is empty
+// or says why it could not start.
+zx_value terminal_start_program(zx_value argv, zx_value directory) {
+  zx_value args[] = {argv, directory};
+  return request(TERMINAL_START, args, 2);
+}
+
 // Hand a session with its running program, screen and history to another window.
 // It stays here unless that window confirms that it took over.
 zx_value terminal_move_session(zx_value pool, zx_value id, zx_value group,

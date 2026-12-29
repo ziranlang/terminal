@@ -392,6 +392,25 @@ static ZxValue confirm(const ZxValue *args, size_t count) {
   return zx_number(term->id);
 }
 
+static ZxValue start_program(ZxRuntime *r, const ZxValue *args, size_t count) {
+  if (!count || args[0].type != ZX_ARRAY || !args[0].heap->length) {
+    zx_error("terminal.startProgram requires a program and its arguments");
+  }
+  const ZxValue *words = args[0].heap->items;
+  size_t length = args[0].heap->length;
+  char *directory = zx_check_string(r, args, count, 1, NULL, "terminal.startProgram");
+  char **argv = g_new0(char *, length + 1);
+  for (size_t i = 0; i < length; i++) {
+    char *word = zx_check_string(r, words, length, i, NULL, "terminal.startProgram");
+    argv[i] = g_strdup(word);
+    free(word);
+  }
+  char *problem = terminal_start(argv, directory);
+  g_strfreev(argv);
+  free(directory);
+  return problem ? text_value(r, problem) : zx_utf8(r, "");
+}
+
 static ZxValue session(ZxRuntime *r, const ZxValue *args, size_t count) {
   Pool *pool = get_pool(args, count);
   int id = exact_integer(args, count, 1, 0, G_MAXINT);
@@ -538,7 +557,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   }
   const ZxValue *items = request.heap->items;
   double command = zx_check_number(items, request.heap->length, 0, "terminal service");
-  if (!(command >= TERMINAL_CREATE && command <= TERMINAL_PORT_FIND) ||
+  if (!(command >= TERMINAL_CREATE && command <= TERMINAL_START) ||
       floor(command) != command) {
     zx_error("invalid terminal service command");
   }
@@ -596,6 +615,8 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     free(group);
     return zx_boolean(sent);
   }
+  case TERMINAL_START:
+    return start_program(r, args, count);
   case TERMINAL_CREATE:
     return create(r);
   case TERMINAL_LOAD_BACKDROP:

@@ -198,6 +198,43 @@ bool terminal_spawn(Terminal *term) {
   return true;
 }
 
+/* Starts a program of its own, such as another window. Under a guest root the words
+ * are a guest command. Only the shell of that root runs it, so no host program can
+ * be named. Returns the problem, to be freed, or NULL. */
+char *terminal_start(char **argv, const char *directory) {
+  bool guest = getenv("TAIJI_ROOT") != NULL;
+  const char *shell = getenv("SHELL");
+  char **environment = g_get_environ();
+  char *guest_argv[] = {(char *)shell, "-c", NULL, NULL};
+  GString *line = g_string_new(NULL);
+  if (guest) {
+    if (!shell || !g_path_is_absolute(shell) ||
+        !guest_path(directory, strlen(directory))) {
+      g_strfreev(environment);
+      g_string_free(line, true);
+      return g_strdup("The guest shell or folder is unavailable");
+    }
+    for (int i = 0; argv[i]; i++) {
+      char *word = g_shell_quote(argv[i]);
+      g_string_append_printf(line, "%s%s", i ? " " : "", word);
+      g_free(word);
+    }
+    guest_argv[2] = line->str;
+    environment = g_environ_setenv(environment, "TAIJI_DIRECTORY", directory, true);
+  }
+  GError *error = NULL;
+  char *problem = NULL;
+  if (!g_spawn_async(guest || !*directory ? NULL : directory, guest ? guest_argv : argv,
+                     environment, guest ? G_SPAWN_DEFAULT : G_SPAWN_SEARCH_PATH, NULL,
+                     NULL, NULL, &error)) {
+    problem = g_strdup(error->message);
+    g_error_free(error);
+  }
+  g_string_free(line, true);
+  g_strfreev(environment);
+  return problem;
+}
+
 char *terminal_cwd(Terminal *term) {
   if (term->guest) {
     read_directory(term);
