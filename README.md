@@ -186,8 +186,10 @@ most recently used other process of the group. It returns `false` when none
 accepts it within two seconds. `moveSession(pool,id,group,text)` hands over a
 session with its program, screen, history and folder, and removes it here only
 after the receiver confirmed. `receiveMessage(port,pool)` returns `{text,session}`
-or `null`. `session` is 0 for a plain message. The first call lets later
-messages wake the UI loop. The sockets are in `$XDG_RUNTIME_DIR/ziran-terminal`,
+or `null`. `session` is 0 for a plain message. An optional third argument
+gets the text and returns whether to take the message. A refused one goes on to
+the next process. The first call lets later messages wake the UI loop, and
+`closePort` ends the group membership. The sockets are in `$XDG_RUNTIME_DIR/ziran-terminal`,
 which only the user can open. Each `TAIJI_ROOT` has its own groups. A moved
 session reports its exit status on Linux 6.15 or later, and 255 on older kernels.
 

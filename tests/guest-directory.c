@@ -32,7 +32,8 @@ int main(int argc, char **argv) {
   Terminal tabs[2] = {0};
   for (int i = 0; i < 2; i++) {
     Terminal *term = &tabs[i];
-    term->fd = term->directory_fd = -1;
+    term->fd = term->directory_fd = term->process_fd = -1;
+    term->encoding = "UTF-8";
     term->guest = true;
     term->program = argv[0];
     term->argv = args[i];

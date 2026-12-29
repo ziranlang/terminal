@@ -160,8 +160,11 @@ export declare function sendMessage(arg0: string, arg1: string): boolean;
 
 export declare function receiveMessage(
   arg0: WindowPort,
-  arg1: SessionPool
+  arg1: SessionPool,
+  arg2?: (arg0: string) => boolean
 ): WindowMessage | null;
+
+export declare function closePort(arg0: WindowPort): void;
 
 export declare function touchPort(arg0: WindowPort): void;
 

@@ -32,8 +32,9 @@ static void zx_module_init(void) {
       "export interface WindowMessage { text: string; session: number; }\n"
       "export declare const openPort: (group: string) => WindowPort | null;\n"
       "export declare const touchPort: (port: WindowPort) => void;\n"
-      "export declare const receiveMessage: (port: WindowPort, pool: SessionPool) => "
-      "WindowMessage | null;\n"
+      "export declare const closePort: (port: WindowPort) => void;\n"
+      "export declare const receiveMessage: (port: WindowPort, pool: SessionPool, "
+      "accept?: (text: string) => boolean) => WindowMessage | null;\n"
       "export declare const sendMessage: (group: string, text: string) => boolean;\n"
       "export declare const moveSession: (pool: SessionPool, id: number, group: "
       "string, "
@@ -99,6 +100,7 @@ static void zx_module_init(void) {
   zxv_export("relaunch", zxv_import("./client.c", "terminal_relaunch"));
   zxv_export("openPort", zxv_import("./client.c", "terminal_open_port"));
   zxv_export("touchPort", zxv_import("./client.c", "terminal_touch_port"));
+  zxv_export("closePort", zxv_import("./client.c", "terminal_close_port"));
   zxv_export("receiveMessage", zxv_import("./client.c", "terminal_receive_message"));
   zxv_export("sendMessage", zxv_import("./client.c", "terminal_send_message"));
   zxv_export("moveSession", zxv_import("./client.c", "terminal_move_session"));

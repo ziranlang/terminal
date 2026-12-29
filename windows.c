@@ -261,6 +261,18 @@ static bool post(const char *group, GVariant *message, int *fds, int count,
   return accepted;
 }
 
+bool window_find(const char *group) {
+  int folder = runtime_folder();
+  if (folder < 0) {
+    return false;
+  }
+  GArray *windows = candidates(folder, group);
+  bool found = windows->len > 0;
+  g_array_unref(windows);
+  close(folder);
+  return found;
+}
+
 bool window_send(const char *group, const char *text) {
   int fds[DESCRIPTORS];
   GVariant *message = g_variant_new(

@@ -344,6 +344,10 @@ void terminal_touch_port(zx_value port) {
   request(TERMINAL_PORT_TOUCH, &port, 1);
 }
 
+void terminal_close_port(zx_value port) {
+  request(TERMINAL_PORT_CLOSE, &port, 1);
+}
+
 zx_value terminal_send_message(zx_value group, zx_value text) {
   zx_value args[] = {group, text};
   return true_result(request(TERMINAL_PORT_SEND, args, 2));
@@ -354,7 +358,8 @@ zx_value terminal_send_message(zx_value group, zx_value text) {
 zx_value terminal_move_session(zx_value pool, zx_value id, zx_value group,
                                zx_value text) {
   zx_value entry = record(pool, id);
-  if (zxv_equal(entry, zxv_null())) {
+  if (zxv_equal(entry, zxv_null()) ||
+      !zxv_truth(true_result(request(TERMINAL_PORT_FIND, &group, 1)))) {
     return zxv_boolean(0);
   }
   int engine = engine_id(entry);
@@ -386,7 +391,9 @@ zx_value terminal_move_session(zx_value pool, zx_value id, zx_value group,
   return zxv_boolean(1);
 }
 
-zx_value terminal_receive_message(zx_value port, zx_value pool) {
+// ACCEPT decides from the text whether this window takes the message. A refused
+// message goes on to the next window of its group.
+zx_value terminal_receive_message(zx_value port, zx_value pool, zx_value accept) {
   zx_value message = request(TERMINAL_PORT_RECEIVE, &port, 1);
   if (zxv_equal(message, zxv_null())) {
     return message;
@@ -394,10 +401,12 @@ zx_value terminal_receive_message(zx_value port, zx_value pool) {
   zx_value state = property(message, "state");
   int engine = 0;
   bool moved = !zxv_equal(state, zxv_undefined());
-  if (moved) {
+  bool wanted = zxv_equal(accept, zxv_undefined()) ||
+                zxv_truth(zxv_call1(accept, property(message, "text")));
+  if (moved && wanted) {
     engine = terminal_engine_load(state);
   }
-  zx_value args[] = {port, host_pool(pool), zxv_boolean(!moved || engine)};
+  zx_value args[] = {port, host_pool(pool), zxv_boolean(wanted && (!moved || engine))};
   zx_value taken = request(TERMINAL_PORT_CONFIRM, args, 3);
   if (!zxv_truth(taken)) {
     if (engine) {

@@ -20,6 +20,7 @@ bool window_port_receive(WindowPort *, WindowMessage *);
 /* False when the sender gave up. Then nothing in the message may take effect. */
 bool window_port_confirm(WindowPort *, bool accepted);
 /* Reach the most recently used other window of GROUP. False when none accepted. */
+bool window_find(const char *group);
 bool window_send(const char *group, const char *text);
 /* On success the caller drops TERM, whose process keeps running. */
 bool window_send_session(const char *group, const char *text, Terminal *,

@@ -304,8 +304,10 @@ typedef struct {
   bool woken;
 } Port;
 
-static void dispose_port(void *data) {
-  Port *port = data;
+static void close_port(Port *port) {
+  if (!port->port) {
+    return;
+  }
   if (port->woken && port->runtime->wake) {
     port->runtime->wake(port->runtime, window_port_descriptor(port->port), 0);
   }
@@ -315,7 +317,12 @@ static void dispose_port(void *data) {
     release_terminal(port->arrived);
   }
   window_port_close(port->port);
-  g_free(port);
+  port->port = NULL;
+}
+
+static void dispose_port(void *data) {
+  close_port(data);
+  g_free(data);
 }
 
 static const ZxClass port_class = {"TerminalWindowPort", dispose_port, NULL};
@@ -333,8 +340,16 @@ static ZxValue open_port(ZxRuntime *r, const ZxValue *args, size_t count) {
   return zx_userdata(r, &port_class, port, zx_object(r, NULL, NULL, 0));
 }
 
-static ZxValue receive(ZxRuntime *r, const ZxValue *args, size_t count) {
+static Port *check_port(const ZxValue *args, size_t count) {
   Port *port = zx_check_userdata(args, count, 0, &port_class, "terminal window port");
+  if (!port->port) {
+    zx_error("terminal: window port is closed");
+  }
+  return port;
+}
+
+static ZxValue receive(ZxRuntime *r, const ZxValue *args, size_t count) {
+  Port *port = check_port(args, count);
   if (!port->woken && r->wake) {
     port->woken = r->wake(r, window_port_descriptor(port->port), 1) == 0;
   }
@@ -356,7 +371,7 @@ static ZxValue receive(ZxRuntime *r, const ZxValue *args, size_t count) {
 
 /* Returns the new session's identifier, true for a plain message, or false. */
 static ZxValue confirm(const ZxValue *args, size_t count) {
-  Port *port = zx_check_userdata(args, count, 0, &port_class, "terminal window port");
+  Port *port = check_port(args, count);
   Pool *pool = zx_check_userdata(args, count, 1, &pool_class, "terminal session pool");
   bool accepted = count > 2 && args[2].type == ZX_BOOLEAN && args[2].number;
   Terminal *term = port->arrived;
@@ -523,7 +538,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   }
   const ZxValue *items = request.heap->items;
   double command = zx_check_number(items, request.heap->length, 0, "terminal service");
-  if (!(command >= TERMINAL_CREATE && command <= TERMINAL_PORT_SEND) ||
+  if (!(command >= TERMINAL_CREATE && command <= TERMINAL_PORT_FIND) ||
       floor(command) != command) {
     zx_error("invalid terminal service command");
   }
@@ -557,10 +572,17 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   }
   case TERMINAL_PORT_OPEN:
     return open_port(r, args, count);
-  case TERMINAL_PORT_TOUCH: {
-    Port *port = zx_check_userdata(args, count, 0, &port_class, "terminal window port");
-    window_port_touch(port->port);
+  case TERMINAL_PORT_TOUCH:
+    window_port_touch(check_port(args, count)->port);
     return zx_boolean(true);
+  case TERMINAL_PORT_CLOSE:
+    close_port(check_port(args, count));
+    return zx_boolean(true);
+  case TERMINAL_PORT_FIND: {
+    char *group = zx_check_string(r, args, count, 0, NULL, "terminal.moveSession");
+    bool found = window_find(group);
+    free(group);
+    return zx_boolean(found);
   }
   case TERMINAL_PORT_RECEIVE:
     return receive(r, args, count);
