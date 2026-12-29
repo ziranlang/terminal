@@ -117,6 +117,19 @@ export declare function mouse(
 
 export declare function find(arg0: number, arg1: string, arg2: number): boolean;
 
+export declare function search(
+  arg0: number,
+  arg1: string,
+  arg2: number,
+  arg3: {
+    matchCase?: boolean;
+    wholeWord?: boolean;
+    regex?: boolean;
+    wrap?: boolean;
+    restart?: boolean;
+  }
+): number;
+
 export declare function selection(arg0: number): string;
 
 export declare function select(

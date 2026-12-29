@@ -596,6 +596,16 @@ zx_value terminal_find_text(zx_value pool, zx_value id, zx_value query,
                                      zxv_as_number(direction) < 0 ? -1 : 1)));
 }
 
+zx_value terminal_search(zx_value pool, zx_value id, zx_value query, zx_value direction,
+                         zx_value options) {
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null())) {
+    return zxv_number(0);
+  }
+  return zxv_number(terminal_engine_search(
+      engine_id(entry), query, zxv_as_number(direction) < 0 ? -1 : 1, options));
+}
+
 zx_value terminal_scroll_offset(zx_value pool, zx_value id) {
   zx_value entry = record(pool, id);
   return zxv_equal(entry, zxv_null())

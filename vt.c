@@ -1,6 +1,7 @@
 #include "engine_access.h"
 #include "vterm.h"
 #include "../text/unicode.h"
+#include "../text/regex.h"
 #include "../text/encoding.h"
 #include "../text/ziran_text.h"
 
@@ -1470,23 +1471,36 @@ zx_value terminal_engine_selection(int id) {
   return zxv_join_items(lines, zxv_string(""));
 }
 
-zx_value terminal_engine_find(int id, zx_value query, int direction) {
-  Engine *engine = lookup(id);
-  if (!engine || !zxv_is_string(query) || !zxv_length(query) ||
-      zxv_length(query) > 4096 || (direction != -1 && direction != 1)) {
-    return zxv_boolean(false);
-  }
-  zx_value folded = zxv_method0(query, "toLowerCase");
-  bool sensitive = !zxv_equal(query, folded);
-  zx_value needle = sensitive ? query : folded;
+// Regex spans are UTF-8 byte offsets. Literal searches use ZX code units.
+// Both are mapped back to display columns, including wide and combined cells.
+static int search_column(zx_value columns, int index) {
+  return zxv_is_array(columns) ? (int)zxv_as_number(zxv_get(columns, zxv_number(index)))
+                               : index;
+}
+
+static int search_rows(Engine *engine, zx_value needle, int direction, bool sensitive,
+                       bool whole, bool wrap, bool restart, ZxRegex *pattern,
+                       bool legacy) {
   int oldest = engine->alternate ? 0 : -engine->history_count;
   int count = engine->rows - oldest;
-  int origin = engine->selected ? engine->caret.row + direction : -engine->offset;
-  for (int step = 0; step < count; step++) {
-    int row = oldest +
-              (int)(((long long)origin - oldest + (long long)step * direction) % count +
-                    count) %
-                  count;
+  Point first, last;
+  ordered(engine, &first, &last);
+  bool resume =
+      !restart && engine->selected && first.row >= oldest && last.row < engine->rows;
+  int origin = resume          ? (direction < 0 ? first.row : last.row)
+               : legacy        ? -engine->offset
+               : direction < 0 ? engine->rows - 1
+                               : oldest;
+  int row = origin;
+  // Only the first pass through the origin is constrained by the selection.
+  for (long long step = 0; step < (long long)count + (resume && wrap);
+       step++, row += direction) {
+    if (row < oldest || row >= engine->rows) {
+      if (!wrap) {
+        break;
+      }
+      row = direction < 0 ? engine->rows - 1 : oldest;
+    }
     zx_value text = ascii_history(engine, row);
     zx_value columns = zxv_null();
     int width = row_width(engine, row);
@@ -1514,24 +1528,133 @@ zx_value terminal_engine_find(int id, zx_value query, int direction) {
         }
       }
     }
-    double match = direction < 0 ? zxv_find_last(text, needle, zxv_length(text))
-                                 : zxv_find(text, needle, 0);
-    if (match >= 0) {
-      int start = (int)match;
-      int end = start + (int)zxv_length(needle) - 1;
-      if (zxv_is_array(columns)) {
-        start = (int)zxv_as_number(zxv_get(columns, zxv_number(start)));
-        end = (int)zxv_as_number(zxv_get(columns, zxv_number(end)));
+    size_t length = (size_t)zxv_length(text);
+    char *bytes = NULL;
+    if (pattern) {
+      while (length && zxv_char_code(text, length - 1) == ' ') {
+        length--;
       }
-      engine->anchor = (Point){row, start};
-      engine->caret = (Point){row, end};
+      bytes = zxv_utf8(zxv_units(text, 0, length));
+      if (!bytes) {
+        return -2;
+      }
+      length = strlen(bytes);
+    }
+    int found = -1, through = -1;
+    size_t cursor = 0, byte = 0;
+    int unit = 0;
+    while (cursor < length) {
+      int start, end;
+      if (pattern) {
+        ZxRegexMatch match;
+        if (!zx_regex_search(pattern, bytes, length, cursor, 0, 0, &match)) {
+          if (match.error != ZX_REGEX_OK) {
+            free(bytes);
+            return -2;
+          }
+          break;
+        }
+        if (match.end[0] <= match.start[0]) {
+          cursor = (size_t)match.start[0];
+          if (cursor >= length) {
+            break;
+          }
+          zx_regex_read(bytes, length, &cursor, ZX_REGEX_UTF8);
+          continue;
+        }
+        while (byte < (size_t)match.start[0]) {
+          unit += zx_regex_read(bytes, length, &byte, ZX_REGEX_UTF8) > 0xffff ? 2 : 1;
+        }
+        start = unit;
+        while (byte < (size_t)match.end[0]) {
+          unit += zx_regex_read(bytes, length, &byte, ZX_REGEX_UTF8) > 0xffff ? 2 : 1;
+        }
+        end = unit - 1;
+        cursor = byte;
+      } else {
+        start = (int)zxv_find(text, needle, cursor);
+        if (start < 0) {
+          break;
+        }
+        end = start + (int)zxv_length(needle) - 1;
+        cursor = (size_t)end + 1;
+      }
+      start = search_column(columns, start);
+      end = search_column(columns, end);
+      if (zxv_is_array(columns) && end + 1 < width) {
+        VTermScreenCell cell;
+        get_cell(engine, (Point){row, end}, &cell);
+        if (cell.width == 2) {
+          end++;
+        }
+      }
+      if (resume && !step &&
+          (direction < 0 ? end >= first.column : start <= last.column)) {
+        continue;
+      }
+      if (whole &&
+          ((start && word_class(engine, (Point){row, start - 1}) == 1) ||
+           (end + 1 < width && word_class(engine, (Point){row, end + 1}) == 1))) {
+        continue;
+      }
+      found = start;
+      through = end;
+      if (direction > 0) {
+        break;
+      }
+    }
+    free(bytes);
+    if (found >= 0) {
+      engine->anchor = (Point){row, found};
+      engine->caret = (Point){row, through};
       engine->selected = true;
       engine->offset = row < 0 ? -row : 0;
       all_dirty(engine);
-      return zxv_boolean(true);
+      return 1;
     }
   }
-  return zxv_boolean(false);
+  return 0;
+}
+
+int terminal_engine_search(int id, zx_value query, int direction, zx_value options) {
+  Engine *engine = lookup(id);
+  if (!engine || !zxv_is_string(query) || !zxv_length(query) ||
+      zxv_length(query) > 4096 || (direction != -1 && direction != 1)) {
+    return 0;
+  }
+  bool legacy = zxv_equal(options, zxv_null());
+  zx_value folded = zxv_method0(query, "toLowerCase");
+  bool sensitive = legacy ? !zxv_equal(query, folded)
+                          : zxv_truth(zxv_get(options, zxv_string("matchCase")));
+  bool whole = !legacy && zxv_truth(zxv_get(options, zxv_string("wholeWord")));
+  bool wrap =
+      legacy || !zxv_equal(zxv_get(options, zxv_string("wrap")), zxv_boolean(false));
+  bool restart = !legacy && zxv_truth(zxv_get(options, zxv_string("restart")));
+  ZxRegex *pattern = NULL;
+  if (!legacy && zxv_truth(zxv_get(options, zxv_string("regex")))) {
+    char *expression = zxv_utf8(query);
+    if (!expression) {
+      return -2;
+    }
+    int flags = ZX_REGEX_UTF8 | ZX_REGEX_UNICODE_CLASSES |
+                (sensitive ? 0 : ZX_REGEX_IGNORECASE);
+    ZxRegexError error;
+    pattern = zx_regex_compile(expression, strlen(expression), flags, &error);
+    free(expression);
+    if (!pattern) {
+      return error == ZX_REGEX_NO_MEMORY ? -2 : -1;
+    }
+  }
+  int result = search_rows(engine, sensitive || pattern ? query : folded, direction,
+                           sensitive || pattern, whole, wrap, restart, pattern, legacy);
+  if (pattern) {
+    zx_regex_free(pattern);
+  }
+  return result;
+}
+
+zx_value terminal_engine_find(int id, zx_value query, int direction) {
+  return zxv_boolean(terminal_engine_search(id, query, direction, zxv_null()) == 1);
 }
 
 zx_value terminal_engine_mouse(int id, int row, int column, int mode, int button,

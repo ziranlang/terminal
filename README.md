@@ -113,6 +113,13 @@ try {
   4 clear, 6 Unicode word, 7 logical line. `selection` trims trailing spaces
   and joins soft-wrapped lines. `find` searches history and screen; uppercase
   queries are case-sensitive, others use Unicode lowercase matching.
+  `search(id,query,direction,options)` advances by match, including on the
+  same row. Use +1 for forward and -1 for backward. Set `restart` to begin
+  at the corresponding edge of history. Options include `matchCase`,
+  `wholeWord`, `regex` (Ziran text expressions) and `wrap` (default true).
+  Matches stay within one physical row. Empty matches are skipped. The result
+  is 1 for a match, 0 for none, -1 for an invalid expression or -2 if the
+  search exceeded resources. The session entry takes the pool before `id`.
   `linkAt` recognizes printed HTTP(S) URLs and email addresses across
   soft-wrapped rows up to 8,192 bytes.
 - `mouse` emits terminal mouse reports only when the application enabled the

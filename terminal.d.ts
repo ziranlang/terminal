@@ -61,6 +61,20 @@ export declare function find(
   arg3: number
 ): boolean;
 
+export declare function search(
+  arg0: SessionPool,
+  arg1: number,
+  arg2: string,
+  arg3: number,
+  arg4: {
+    matchCase?: boolean;
+    wholeWord?: boolean;
+    regex?: boolean;
+    wrap?: boolean;
+    restart?: boolean;
+  }
+): number;
+
 export declare function selection(arg0: SessionPool, arg1: number): string;
 
 export declare function pointer(
