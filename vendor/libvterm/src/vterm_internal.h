@@ -53,7 +53,20 @@ struct VTermPen
   unsigned int faint:1;
   unsigned int overline:1;
   unsigned int underline_color:10;
+  VTermColor underline_source; /* As it was asked for */
 };
+
+/* What DECSC keeps */
+typedef struct {
+  VTermPos pos;
+  int at_phantom;
+  struct VTermPen pen;
+  uint32_t hyperlink;
+  VTermEncodingInstance encoding[4];
+  int gl_set, gr_set, gsingle_set;
+  unsigned int origin:1;
+  unsigned int screen:1;
+} VTermSavedCursor;
 
 struct VTermState
 {
@@ -152,18 +165,8 @@ struct VTermState
 
   unsigned int protected_cell : 1;
 
-  /* Saved state under DEC mode 1048/1049 */
-  struct {
-    VTermPos pos;
-    struct VTermPen pen;
-    uint32_t hyperlink;
-
-    struct {
-      unsigned int cursor_visible:1;
-      unsigned int cursor_blink:1;
-      unsigned int cursor_shape:2;
-    } mode;
-  } saved;
+  /* Saved state of the main and the alternate screen */
+  VTermSavedCursor saved[2];
 
   /* Temporary state for DECRQSS parsing */
   union {
@@ -293,7 +296,7 @@ void vterm_state_newpen(VTermState *state);
 void vterm_state_resetpen(VTermState *state);
 void vterm_state_setpen(VTermState *state, const long args[], int argcount);
 int  vterm_state_getpen(VTermState *state, long args[], int argcount);
-void vterm_state_savepen(VTermState *state, int save);
+void vterm_state_setpen_all(VTermState *state, const struct VTermPen *pen);
 
 enum {
   C1_SS3 = 0x8f,

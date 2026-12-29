@@ -238,6 +238,14 @@ static void window_title(Engine *engine, bool restore) {
   }
 }
 
+static void want_size(Engine *engine, long rows, long columns) {
+  if (rows > 0 && rows <= TERMINAL_ROW_LIMIT && columns > 0 &&
+      columns <= COLUMN_LIMIT) {
+    engine->wanted_rows = (int)rows;
+    engine->wanted_columns = (int)columns;
+  }
+}
+
 static int csi_request(const char *leader, const long args[], int count,
                        const char *intermediate, char command, void *user) {
   Engine *engine = user;
@@ -264,8 +272,8 @@ static int csi_request(const char *leader, const long args[], int count,
   }
   switch (kind) {
   case 8:
-    engine->wanted_rows = first > 0 && first <= TERMINAL_ROW_LIMIT ? (int)first : -1;
-    engine->wanted_columns = second > 0 && second <= COLUMN_LIMIT ? (int)second : -1;
+    // Both sides are necessary, as in Xfce Terminal.
+    want_size(engine, first, second);
     break;
   case 11:
     output("\033[1t", 4, engine);
@@ -296,9 +304,8 @@ static int csi_request(const char *leader, const long args[], int count,
     }
     break;
   default:
-    if (kind >= 24 && kind <= TERMINAL_ROW_LIMIT) {
-      engine->wanted_rows = (int)kind;
-      engine->wanted_columns = -1;
+    if (kind >= 24) {
+      want_size(engine, kind, engine->columns);
     }
   }
   return 1;

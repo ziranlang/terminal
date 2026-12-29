@@ -194,31 +194,26 @@ INTERNAL void vterm_state_resetpen(VTermState *state)
   state->pen.bg = state->default_bg;  setpenattr_col(state, VTERM_ATTR_BACKGROUND, state->default_bg);
 }
 
-INTERNAL void vterm_state_savepen(VTermState *state, int save)
+INTERNAL void vterm_state_setpen_all(VTermState *state, const struct VTermPen *pen)
 {
-  if(save) {
-    state->saved.pen = state->pen;
-  }
-  else {
-    state->pen = state->saved.pen;
+  state->pen = *pen;
 
-    setpenattr_bool(state, VTERM_ATTR_BOLD,      state->pen.bold);
-    setpenattr_int (state, VTERM_ATTR_UNDERLINE, state->pen.underline);
-    setpenattr_bool(state, VTERM_ATTR_ITALIC,    state->pen.italic);
-    setpenattr_bool(state, VTERM_ATTR_BLINK,     state->pen.blink);
-    setpenattr_bool(state, VTERM_ATTR_REVERSE,   state->pen.reverse);
-    setpenattr_bool(state, VTERM_ATTR_CONCEAL,   state->pen.conceal);
-    setpenattr_bool(state, VTERM_ATTR_STRIKE,    state->pen.strike);
-    setpenattr_int (state, VTERM_ATTR_FONT,      state->pen.font);
-    setpenattr_bool(state, VTERM_ATTR_SMALL,     state->pen.small);
-    setpenattr_int (state, VTERM_ATTR_BASELINE,  state->pen.baseline);
-    setpenattr_bool(state, VTERM_ATTR_FAINT,     state->pen.faint);
-    setpenattr_bool(state, VTERM_ATTR_OVERLINE,  state->pen.overline);
-    setpenattr_int (state, VTERM_ATTR_UNDERLINE_COLOR, state->pen.underline_color);
+  setpenattr_bool(state, VTERM_ATTR_BOLD,      state->pen.bold);
+  setpenattr_int (state, VTERM_ATTR_UNDERLINE, state->pen.underline);
+  setpenattr_bool(state, VTERM_ATTR_ITALIC,    state->pen.italic);
+  setpenattr_bool(state, VTERM_ATTR_BLINK,     state->pen.blink);
+  setpenattr_bool(state, VTERM_ATTR_REVERSE,   state->pen.reverse);
+  setpenattr_bool(state, VTERM_ATTR_CONCEAL,   state->pen.conceal);
+  setpenattr_bool(state, VTERM_ATTR_STRIKE,    state->pen.strike);
+  setpenattr_int (state, VTERM_ATTR_FONT,      state->pen.font);
+  setpenattr_bool(state, VTERM_ATTR_SMALL,     state->pen.small);
+  setpenattr_int (state, VTERM_ATTR_BASELINE,  state->pen.baseline);
+  setpenattr_bool(state, VTERM_ATTR_FAINT,     state->pen.faint);
+  setpenattr_bool(state, VTERM_ATTR_OVERLINE,  state->pen.overline);
+  setpenattr_int (state, VTERM_ATTR_UNDERLINE_COLOR, state->pen.underline_color);
 
-    setpenattr_col( state, VTERM_ATTR_FOREGROUND, state->pen.fg);
-    setpenattr_col( state, VTERM_ATTR_BACKGROUND, state->pen.bg);
-  }
+  setpenattr_col( state, VTERM_ATTR_FOREGROUND, state->pen.fg);
+  setpenattr_col( state, VTERM_ATTR_BACKGROUND, state->pen.bg);
 }
 
 int vterm_color_is_equal(const VTermColor *a, const VTermColor *b)
@@ -470,6 +465,7 @@ INTERNAL void vterm_state_setpen(VTermState *state, const long args[], int argco
       VTermColor color;
       vterm_color_rgb(&color, 0, 0, 0);
       argi += 1 + lookup_colour(state, CSI_ARG(args[argi+1]), args+argi+2, argcount-argi-2, &color);
+      state->pen.underline_source = color;
       vterm_state_convert_color_to_rgb(state, &color);
       state->pen.underline_color = vterm_underline_color(&color);
       setpenattr_int(state, VTERM_ATTR_UNDERLINE_COLOR, state->pen.underline_color);
@@ -593,6 +589,21 @@ INTERNAL int vterm_state_getpen(VTermState *state, long args[], int argcount)
   argi = vterm_state_getpen_color(&state->pen.fg, argi, args, true);
 
   argi = vterm_state_getpen_color(&state->pen.bg, argi, args, false);
+
+  if(state->pen.underline_color) {
+    args[argi++] = CSI_ARG_FLAG_MORE | 58;
+    if(VTERM_COLOR_IS_INDEXED(&state->pen.underline_source)) {
+      args[argi++] = CSI_ARG_FLAG_MORE | 5;
+      args[argi++] = state->pen.underline_source.indexed.idx;
+    }
+    else {
+      args[argi++] = CSI_ARG_FLAG_MORE | 2;
+      args[argi++] = CSI_ARG_FLAG_MORE | CSI_ARG_MISSING; /* colour space */
+      args[argi++] = CSI_ARG_FLAG_MORE | state->pen.underline_source.rgb.red;
+      args[argi++] = CSI_ARG_FLAG_MORE | state->pen.underline_source.rgb.green;
+      args[argi++] = state->pen.underline_source.rgb.blue;
+    }
+  }
 
   if(state->pen.small) {
     if(state->pen.baseline == VTERM_BASELINE_RAISE)

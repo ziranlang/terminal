@@ -11,7 +11,7 @@ typedef struct {
   bool bold_bright, blink_text;
   int line;  /* The thickness of light box lines. */
   int decor; /* The thickness of the lines below, over and through text. */
-  int underline, doubled, strike, overline; /* Their first rows. */
+  int underline, doubled, wave, link, strike, overline; /* Their first rows. */
 } TerminalPaint;
 
 static int paint_number(zx_value options, const char *name, int low, int high) {
@@ -62,11 +62,15 @@ static void paint_background(zx_value commands, Engine *engine, int y, int width
 }
 
 /* A wave with one period per cell, from the two arcs of a circle. Each column of
- * pixels covers its first and last row only partly. */
+ * pixels covers its first and last row only partly. TOP_ROW
+ * is where it starts in a high cell. It stays inside its row, which is redrawn
+ * alone. */
 static void paint_wave(zx_value commands, unsigned color, int x, int y, int width,
-                       int height, int thickness) {
-  double radius = width * sqrt(2) / 4,
-         middle = height - (radius - width / 4.0) - thickness / 2.0;
+                       int height, int top_row, int thickness) {
+  double radius = width * sqrt(2) / 4;
+  double tall = 2 * (radius - width / 4.0) + thickness;
+  double middle = top_row + (ceil(tall) + 1) / 2;
+  middle = middle < height - tall / 2 ? middle : height - tall / 2;
   for (int i = 0; i < width; i++) {
     double at = i + 0.5,
            across = at < width / 2.0 ? at - width / 4.0 : at - width * 3 / 4.0;
@@ -90,7 +94,7 @@ static void paint_underline(const TerminalPaint *paint, zx_value commands, int s
   int top = y + (style == VTERM_UNDERLINE_DOUBLE ? paint->doubled : paint->underline);
   if (style == VTERM_UNDERLINE_CURLY) {
     for (int i = 0; i < cells; i++) {
-      paint_wave(commands, color, x + i * cw, y, cw, paint->ch, line);
+      paint_wave(commands, color, x + i * cw, y, cw, paint->ch, paint->wave, line);
     }
   } else if (style == VTERM_UNDERLINE_DOTTED) {
     int dots = cw / (2 * line) > 0 ? cw / (2 * line) : 1;
@@ -111,14 +115,14 @@ static void paint_underline(const TerminalPaint *paint, zx_value commands, int s
   }
 }
 
-// Two dots per cell on the last row mark a hyperlink.
+// Two dots per cell on the last row of the font mark a hyperlink.
 static void paint_link(const TerminalPaint *paint, zx_value commands, unsigned color,
                        int x, int y, int cells) {
   int cw = paint->cw, size = (cw + 4) / 8 > 1 ? (cw + 4) / 8 : 1;
+  y += paint->link;
   for (int i = 0; i < cells; i++) {
-    paint_rect(commands, color, x + i * cw + (cw + 4) / 8, y + paint->ch - 1, size, 1);
-    paint_rect(commands, color, x + i * cw + (cw * 5 + 4) / 8, y + paint->ch - 1, size,
-               1);
+    paint_rect(commands, color, x + i * cw + (cw + 4) / 8, y, size, 1);
+    paint_rect(commands, color, x + i * cw + (cw * 5 + 4) / 8, y, size, 1);
   }
 }
 
@@ -466,6 +470,8 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       0,
       0,
       0,
+      0,
+      0,
       0};
   // Wider cells keep the lines of their font.
   int font = paint_number(options, "fontWidth", 1, 4096);
@@ -480,12 +486,12 @@ zx_value terminal_engine_paint(int id, zx_value options) {
   int line = (font_height - ascent) / 2 < font_height / 14 ? (font_height - ascent) / 2
                                                            : font_height / 14;
   line = line < 1 ? 1 : line;
-  int below = above + font_height;
+  int below = above + ascent + line;
   paint.decor = line;
-  paint.underline =
-      above + ascent + line < below - line ? above + ascent + line : below - line;
-  paint.doubled = above + ascent + line < below - 3 * line ? above + ascent + line
-                                                           : below - 3 * line;
+  paint.underline = below < ch - line ? below : ch - line;
+  paint.doubled = below < ch - 3 * line ? below : ch - 3 * line;
+  paint.wave = below;
+  paint.link = above + font_height - 1;
   paint.strike = above + ascent - font_height / 4;
   paint.overline = above;
   if (engine->paint_bold != paint.bold || engine->paint_monospace != paint.monospace ||

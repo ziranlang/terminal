@@ -29,7 +29,7 @@ void terminal_measure(Terminal *term) {
   term->cell_width = width * term->width_scale / 100;
   term->cell_height = height * term->height_scale / 100;
   term->pad_x = (term->cell_width - width) / 2;
-  term->pad_y = (term->cell_height - height) / 2;
+  term->pad_y = (term->cell_height - height + 1) / 2;
   FcPattern *request = FcPatternCreate();
   FcPatternAddString(request, FC_FAMILY, (const FcChar8 *)term->font);
   FcConfigSubstitute(NULL, request, FcMatchPattern);

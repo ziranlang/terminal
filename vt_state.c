@@ -121,7 +121,25 @@ void terminal_state_io(VTermState *state, StateStream *stream) {
   STATE_IO(stream, state->colors);
   STATE_IO(stream, state->bold_is_highbright);
   state->protected_cell = state_byte(stream, state->protected_cell) & 1;
-  STATE_IO(stream, state->saved);
+  for (int i = 0; i < 2; i++) {
+    VTermSavedCursor *saved = &state->saved[i];
+    STATE_IO(stream, saved->pos);
+    STATE_IO(stream, saved->at_phantom);
+    STATE_IO(stream, saved->pen);
+    STATE_IO(stream, saved->hyperlink);
+    for (int set = 0; set < 4; set++) {
+      encoding_io(stream, &saved->encoding[set]);
+    }
+    STATE_IO(stream, saved->gl_set);
+    STATE_IO(stream, saved->gr_set);
+    STATE_IO(stream, saved->gsingle_set);
+    saved->origin = state_byte(stream, saved->origin) & 1;
+    saved->screen = state_byte(stream, saved->screen) & 1;
+    // A restore repairs positions beyond the last cell, but not before the first.
+    stream->failed |= saved->pos.row < 0 || saved->pos.col < 0 ||
+                      (unsigned)saved->gl_set > 3 || (unsigned)saved->gr_set > 3 ||
+                      (unsigned)saved->gsingle_set > 3;
+  }
   STATE_IO(stream, state->tmp);
 
   VTerm *vt = state->vt;

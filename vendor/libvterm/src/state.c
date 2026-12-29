@@ -642,21 +642,28 @@ static int settermprop_string(VTermState *state, VTermProp prop, VTermStringFrag
   return vterm_state_set_termprop(state, prop, &val);
 }
 
+/* Each screen has a saved cursor of its own */
 static void savecursor(VTermState *state, int save)
 {
-  if(save) {
-    state->saved.pos = state->pos;
-    state->saved.hyperlink = state->hyperlink.current;
-    state->saved.mode.cursor_visible = state->mode.cursor_visible;
-    state->saved.mode.cursor_blink   = state->mode.cursor_blink;
-    state->saved.mode.cursor_shape   = state->mode.cursor_shape;
+  VTermSavedCursor *saved = &state->saved[state->mode.alt_screen];
 
-    vterm_state_savepen(state, 1);
+  if(save) {
+    saved->pos = state->pos;
+    saved->at_phantom = state->at_phantom;
+    saved->hyperlink = state->hyperlink.current;
+    saved->origin = state->mode.origin;
+    saved->screen = state->mode.screen;
+    saved->pen = state->pen;
+
+    memcpy(saved->encoding, state->encoding, sizeof(saved->encoding));
+    saved->gl_set = state->gl_set;
+    saved->gr_set = state->gr_set;
+    saved->gsingle_set = state->gsingle_set;
   }
   else {
     VTermPos oldpos = state->pos;
 
-    state->pos = state->saved.pos;
+    state->pos = saved->pos;
     /* The screen may have shrunk since DECSC. Restore within the current
      * grid, checking the row before looking up its line attributes. */
     if(state->pos.row >= state->rows)
@@ -664,15 +671,21 @@ static void savecursor(VTermState *state, int save)
     int width = THISROWWIDTH(state);
     if(state->pos.col >= width)
       state->pos.col = width > 0 ? width - 1 : 0;
-    state->hyperlink.current = state->saved.hyperlink;
+    state->hyperlink.current = saved->hyperlink;
 
-    settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, state->saved.mode.cursor_visible);
-    settermprop_bool(state, VTERM_PROP_CURSORBLINK,   state->saved.mode.cursor_blink);
-    settermprop_int (state, VTERM_PROP_CURSORSHAPE,   state->saved.mode.cursor_shape);
+    state->mode.origin = saved->origin;
+    if(state->mode.screen != saved->screen)
+      settermprop_bool(state, VTERM_PROP_REVERSE, saved->screen);
 
-    vterm_state_savepen(state, 0);
+    memcpy(state->encoding, saved->encoding, sizeof(state->encoding));
+    state->gl_set = saved->gl_set;
+    state->gr_set = saved->gr_set;
+    state->gsingle_set = saved->gsingle_set;
+
+    vterm_state_setpen_all(state, &saved->pen);
 
     updatecursor(state, &oldpos, 1);
+    state->at_phantom = saved->at_phantom && state->pos.col == width - 1;
   }
 }
 
@@ -936,8 +949,11 @@ static void set_dec_mode(VTermState *state, int num, int val)
     break;
 
   case 1049:
+    if(val)
+      savecursor(state, 1);
     settermprop_bool(state, VTERM_PROP_ALTSCREEN, val);
-    savecursor(state, val);
+    if(!val)
+      savecursor(state, 0);
     break;
 
   case 2004:
@@ -1533,6 +1549,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
     for(int i = 0; i < argcount; i++) {
       if(!CSI_ARG_IS_MISSING(args[i]))
         set_dec_mode(state, CSI_ARG(args[i]), 0);
+      if(CSI_ARG(args[i]) == 1048 || CSI_ARG(args[i]) == 1049)
+        oldpos = state->pos; // Keep a restored phantom column
     }
     break;
 
@@ -1719,11 +1737,13 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
   case 0x75: // SCORC
     savecursor(state, 0);
     oldpos = state->pos;
+    cancel_phantom = 0;
     break;
 
   case 0x73: // DECSLRM - DEC custom, or SCOSC without DECVSSM
     if(!state->mode.leftrightmargin) {
       savecursor(state, 1);
+      cancel_phantom = 0;
       break;
     }
     state->scrollregion_left = CSI_ARG_OR(args[0], 1) - 1;
@@ -2371,14 +2391,12 @@ void vterm_state_set_hyperlink_callback(VTermState *state, VTermHyperlinkCallbac
   state->hyperlink.user = user;
   state->hyperlink.current = 0;
   state->hyperlink.in_uri = false;
-  state->saved.hyperlink = 0;
   state->combine_hyperlink = 0;
 }
 
 void vterm_state_reset(VTermState *state, int hard)
 {
   state->hyperlink.current = 0;
-  state->saved.hyperlink = 0;
   state->combine_hyperlink = 0;
   state->scrollregion_top = 0;
   state->scrollregion_bottom = -1;
@@ -2447,6 +2465,16 @@ void vterm_state_reset(VTermState *state, int hard)
     VTermRect rect = { 0, state->rows, 0, state->cols };
     erase(state, rect, 0);
   }
+
+  // DECRC without DECSC goes home
+  VTermPos pos = state->pos;
+  int at_phantom = state->at_phantom;
+  state->pos = (VTermPos){ 0, 0 };
+  state->at_phantom = 0;
+  savecursor(state, 1);
+  state->saved[1] = state->saved[0];
+  state->pos = pos;
+  state->at_phantom = at_phantom;
 
   if(state->callbacks && state->callbacks->reset)
     (*state->callbacks->reset)(hard, state->cbdata);

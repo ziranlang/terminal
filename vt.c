@@ -66,7 +66,7 @@ typedef struct {
   size_t request_length;
   int focus; // 1 or -1 once the client has told it.
   int cell_width, cell_height;
-  // A size that the program asked for, or -1 to keep that side.
+  // A size that the program asked for, or zero.
   int wanted_rows, wanted_columns;
   int cursor_shape, mouse_mode, pushed_rows, trimmed;
   // A separate row cache lets full-screen scroll updates use one bulk copy.
@@ -2327,15 +2327,12 @@ void terminal_engine_focus(int id, bool focused) {
 // The rows and columns that a program asked for, or null.
 zx_value terminal_engine_take_size(int id) {
   Engine *engine = lookup(id);
-  if (!engine || (!engine->wanted_rows && !engine->wanted_columns)) {
+  if (!engine || !engine->wanted_rows) {
     return zxv_null();
   }
   zx_value size = zxv_object();
-  field(size, "rows",
-        zxv_number(engine->wanted_rows > 0 ? engine->wanted_rows : engine->rows));
-  field(size, "columns",
-        zxv_number(engine->wanted_columns > 0 ? engine->wanted_columns
-                                              : engine->columns));
+  field(size, "rows", zxv_number(engine->wanted_rows));
+  field(size, "columns", zxv_number(engine->wanted_columns));
   engine->wanted_rows = engine->wanted_columns = 0;
   return size;
 }
