@@ -23,7 +23,7 @@
   },
   "dependencies": {
     "ziran/color": "feefa1a39f1b20cbce4cf2668e7f13362c5e4c34",
-    "ziran/namespace": "763059588b4514cfcb9246915c49ad60a34a96a3"
+    "ziran/namespace": "5a663bfe74f76445993f33a094a7db075a8d9aa7"
   },
   "hosts": {
     "service": "service.json",
