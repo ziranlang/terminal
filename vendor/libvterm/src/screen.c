@@ -42,6 +42,7 @@ struct VTermScreen
   unsigned int global_reverse : 1;
   unsigned int reflow : 1;
   unsigned int scroll_batch : 1;
+  unsigned int keep_cleared : 1;
 
   /* Primary and Altscreen. buffers[1] is lazily allocated as needed */
   ScreenRow *buffers[2];
@@ -412,6 +413,14 @@ static int erase(VTermRect rect, int selective, void *user)
 static int scrollrect(VTermRect rect, int downward, int rightward, void *user)
 {
   VTermScreen *screen = user;
+
+  /* A move keeps the rows above it. Here nothing is left to move. */
+  if(downward >= rect.end_row - rect.start_row &&
+     screen->callbacks && screen->callbacks->sb_pushline &&
+     rect.start_row == 0 && rect.start_col == 0 && rect.end_col == screen->cols &&
+     screen->buffer == screen->buffers[BUFIDX_PRIMARY])
+    for(int row = 0; row < rect.end_row; row++)
+      sb_pushline_from_row(screen, row);
 
   if(screen->damage_merge != VTERM_DAMAGE_SCROLL) {
     vterm_scroll_rect(rect, downward, rightward,
@@ -988,6 +997,23 @@ static int tab(VTermPos pos, int columns, void *user)
   return 1;
 }
 
+static int clear(void *user)
+{
+  VTermScreen *screen = user;
+
+  if(!screen->keep_cleared || screen->buffer != screen->buffers[BUFIDX_PRIMARY])
+    return 0;
+
+  for(int row = screen->rows; row > 0; row--)
+    for(int col = 0; col < screen->cols; col++) {
+      const ScreenCell *cell = getcell(screen, row - 1, col);
+      if(cell->chars[0] || cell->chars[1])
+        return row;
+    }
+
+  return 0;
+}
+
 static int copyrect(VTermPos dest, VTermRect src, void *user)
 {
   VTermScreen *screen = user;
@@ -1028,6 +1054,7 @@ static VTermStateCallbacks state_cbs = {
   .reset       = &reset,
   .tab         = &tab,
   .copyrect    = &copyrect,
+  .clear       = &clear,
 };
 
 static bool can_batch_lines(const VTermScreen *screen, const VTermState *state)
@@ -1328,6 +1355,11 @@ VTermScreen *vterm_obtain_screen(VTerm *vt)
 void vterm_screen_enable_scroll_batch(VTermScreen *screen, bool enable)
 {
   screen->scroll_batch = enable;
+}
+
+void vterm_screen_keep_cleared(VTermScreen *screen, bool keep)
+{
+  screen->keep_cleared = keep;
 }
 
 void vterm_screen_enable_reflow(VTermScreen *screen, bool reflow)

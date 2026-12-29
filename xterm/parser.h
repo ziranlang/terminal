@@ -616,6 +616,7 @@ static void init_parser(XTerm *t) {
   // xterm.js has its own answers to color and window requests.
   vterm_state_set_unrecognised_fallbacks(t->state, NULL, NULL);
   vterm_parser_set_emit_nul(t->vt, false);
+  vterm_screen_keep_cleared(t->vt->screen, false);
   t->handlers = zxv_array();
   zx_value parser = zxv_object();
   const char *names[] = {"registerCsiHandler", "registerDcsHandler",

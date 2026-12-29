@@ -449,6 +449,8 @@ typedef struct {
   int (*reset)(int hard, void *user);
   int (*tab)(VTermPos pos, int columns, void *user);
   int (*copyrect)(VTermPos dest, VTermRect src, void *user);
+  // ED 2: how many rows to scroll away before the screen is erased
+  int (*clear)(void *user);
 } VTermStateCallbacks;
 
 typedef struct {
@@ -609,6 +611,10 @@ bool vterm_screen_get_scroll_cells(const VTermScreen *screen, VTermScreenCell *p
 
 // Back-compat alias for the brief time it was in 0.3-RC1
 #define vterm_screen_set_reflow  vterm_screen_enable_reflow
+
+/* Scroll the written rows of the primary screen into the scrollback when ED 2
+ * erases it. */
+void vterm_screen_keep_cleared(VTermScreen *screen, bool keep);
 
 void vterm_screen_enable_altscreen(VTermScreen *screen, int altscreen);
 

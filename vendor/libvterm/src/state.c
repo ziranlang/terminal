@@ -1180,6 +1180,7 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
   switch(intermed_byte << 16 | leader_byte << 8 | command) {
   case 0x40: // ICH - ECMA-48 8.3.64
     count = CSI_ARG_COUNT(args[0]);
+    state->at_phantom = 0;
 
     if(!is_cursor_in_scrollregion(state))
       break;
@@ -1261,6 +1262,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
   case 0x4a: // ED - ECMA-48 8.3.39
   case LEADER('?', 0x4a): // DECSED - Selective Erase in Display
     selective = (leader_byte == '?');
+    if(CSI_ARG_OR(args[0], 0) < 3)
+      state->at_phantom = 0;
     switch(CSI_ARG(args[0])) {
     case CSI_ARG_MISSING:
     case 0:
@@ -1294,6 +1297,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
     case 2:
       rect.start_row = 0; rect.end_row = state->rows;
       rect.start_col = 0; rect.end_col = state->cols;
+      if(!selective && state->callbacks && state->callbacks->clear)
+        scroll(state, rect, (*state->callbacks->clear)(state->cbdata), 0);
       for(int row = rect.start_row; row < rect.end_row; row++)
         set_lineinfo(state, row, FORCE, DWL_OFF, DHL_OFF);
       erase(state, rect, selective);
@@ -1312,6 +1317,11 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
     selective = (leader_byte == '?');
     rect.start_row = state->pos.row;
     rect.end_row   = state->pos.row + 1;
+
+    // Nothing follows a cursor behind the last column
+    if(state->at_phantom && CSI_ARG_OR(args[0], 0) == 0)
+      break;
+    state->at_phantom = 0;
 
     switch(CSI_ARG(args[0])) {
     case CSI_ARG_MISSING:
@@ -1366,6 +1376,7 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
 
   case 0x50: // DCH - ECMA-48 8.3.26
     count = CSI_ARG_COUNT(args[0]);
+    state->at_phantom = 0;
 
     if(!is_cursor_in_scrollregion(state))
       break;
@@ -1408,6 +1419,7 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
 
   case 0x58: // ECH - ECMA-48 8.3.38
     count = CSI_ARG_COUNT(args[0]);
+    state->at_phantom = 0;
 
     rect.start_row = state->pos.row;
     rect.end_row   = state->pos.row + 1;
@@ -2408,7 +2420,6 @@ void vterm_state_reset(VTermState *state, int hard)
   state->mode.autowrap        = 1;
   state->mode.insert          = 0;
   state->mode.newline         = 0;
-  state->mode.alt_screen      = 0;
   state->mode.origin          = 0;
   state->mode.leftrightmargin = 0;
   state->mode.bracketpaste    = 0;
@@ -2453,6 +2464,10 @@ void vterm_state_reset(VTermState *state, int hard)
   state->protected_cell = 0;
 
   // Initialise the props
+  if(hard && state->mode.alt_screen)
+    settermprop_bool(state, VTERM_PROP_ALTSCREEN, 0);
+  if(state->mode.screen)
+    settermprop_bool(state, VTERM_PROP_REVERSE, 0);
   settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, 1);
   settermprop_bool(state, VTERM_PROP_CURSORBLINK,   1);
   settermprop_int (state, VTERM_PROP_CURSORSHAPE,   VTERM_PROP_CURSORSHAPE_BLOCK);
@@ -2464,17 +2479,11 @@ void vterm_state_reset(VTermState *state, int hard)
 
     VTermRect rect = { 0, state->rows, 0, state->cols };
     erase(state, rect, 0);
-  }
 
-  // DECRC without DECSC goes home
-  VTermPos pos = state->pos;
-  int at_phantom = state->at_phantom;
-  state->pos = (VTermPos){ 0, 0 };
-  state->at_phantom = 0;
-  savecursor(state, 1);
-  state->saved[1] = state->saved[0];
-  state->pos = pos;
-  state->at_phantom = at_phantom;
+    // DECRC without DECSC goes home
+    savecursor(state, 1);
+    state->saved[1] = state->saved[0];
+  }
 
   if(state->callbacks && state->callbacks->reset)
     (*state->callbacks->reset)(hard, state->cbdata);

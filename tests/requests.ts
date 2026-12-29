@@ -122,6 +122,12 @@ export function main() {
   feed("\x1bca\tb\r\nc\td\x1b[2;4Hx");
   expect("tabs", copied(), "a\tb\nc  x    d");
 
+  // Clearing the screen keeps it in the history. Erased cells do not split a line.
+  feed("\x1bcold\x1b[2J\x1b[Hnew");
+  expect("cleared screen", copied(), "old\nnew");
+  feed(`\x1bc${"w".repeat(40)}\x1b[SY`);
+  expect("erased wrap", copied(), `${"w".repeat(40)}\nY`);
+
   // Styles use the text color, their own color or two thirds of it.
   feed("\x1bc\x1b[?25l\x1b[2mf\x1b[m\x1b[4;58;2;255;0;255ms\x1b[21md\x1b[53;59mo");
   expect("faint", commands(2)[0][5], 0x939393);

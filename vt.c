@@ -611,6 +611,7 @@ int terminal_engine_create(int rows, int columns, int history) {
                                       4096);
   vterm_screen_enable_altscreen(engine->screen, 1);
   vterm_screen_enable_reflow(engine->screen, true);
+  vterm_screen_keep_cleared(engine->screen, true);
   vterm_screen_enable_scroll_batch(engine->screen, true);
   vterm_screen_set_damage_merge(engine->screen, VTERM_DAMAGE_ROW);
   vterm_state_set_unrecognised_fallbacks(engine->state, &requests, engine);
@@ -2003,6 +2004,12 @@ static zx_value selection_text(int id, bool html) {
       end = last.column + 1;
     }
     bool wrapped = row < last.row && continued(engine, row + 1);
+    // Cells that were never written, or erased, do not separate a wrapped line.
+    VTermScreenCell cell = {0};
+    while (wrapped && end > begin && !cell.chars[0] && !cell.chars[1]) {
+      get_cell(engine, (Point){row, end - 1}, &cell);
+      end -= !cell.chars[0] && !cell.chars[1];
+    }
     zx_value line =
         html ? html_line(engine, row, begin, end, wrapped) : ascii_history(engine, row);
     if (zxv_is_string(line)) {
@@ -2015,7 +2022,6 @@ static zx_value selection_text(int id, bool html) {
     } else {
       line = zxv_string("");
       for (int column = begin; column < end; column++) {
-        VTermScreenCell cell;
         get_cell(engine, (Point){row, column}, &cell);
         int tab = tab_columns(engine, (Point){row, column}, &cell);
         line = zxv_concat(line, tab ? zxv_string("\t") : cell_text(&cell));
