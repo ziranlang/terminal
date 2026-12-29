@@ -11,12 +11,12 @@
 
 /* Linux resources for a session. The ZX engine owns the screen and history. */
 typedef struct {
-  int id, fd, status;
+  int id, fd, directory_fd, status;
   pid_t child;
   GByteArray *output;
   int rows, columns;
   char *cwd, *program, **argv;
-  bool direct;
+  bool direct, guest;
   cairo_surface_t *surface;
   bool monospace;
   uint32_t background;

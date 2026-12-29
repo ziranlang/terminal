@@ -157,6 +157,13 @@ addressed. `relaunch` requires a fully drained, exited session and retains
 its screen and scrollback. `reset(pool,id,false)` resets VT modes while
 preserving output. Pass true to clear the screen and history too.
 
+Under `TAIJI_ROOT`, `cwd` is an absolute guest path. An empty `cwd` uses
+`TAIJI_DIRECTORY`. The child receives its own `TAIJI_DIRECTORY` and a
+nonblocking `TAIJI_DIRECTORY_FD` Unix datagram socket. The shell sets
+close-on-exec and sends one absolute UTF-8 path per prompt change, without
+a terminator. `directory(pool,id)` reads the latest valid report for this
+PTY. Host directory lookup and `chdir` are disabled for guest sessions.
+
 `measure(font,size)` returns pixel cell dimensions before a PTY opens.
 `profile` sets font, colors, history, bold and cursor appearance. It also
 accepts `scrollOnOutput`, a `scrollbar` position of left, right or hidden,

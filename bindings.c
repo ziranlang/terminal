@@ -177,9 +177,12 @@ static ZxValue open_session(ZxRuntime *r, const ZxValue *args, size_t count) {
   Terminal *term = g_new0(Terminal, 1);
   term->rows = 24;
   term->columns = 80;
-  term->fd = term->status = -1;
+  term->fd = term->directory_fd = term->status = -1;
   term->output = g_byte_array_new();
-  term->cwd = g_strdup(cwd);
+  const char *root = getenv("TAIJI_ROOT");
+  term->guest = root && *root;
+  const char *directory = term->guest && !*cwd ? getenv("TAIJI_DIRECTORY") : cwd;
+  term->cwd = g_strdup(directory ? directory : "");
   term->direct = *command && count > 5 && args[5].type == ZX_BOOLEAN && args[5].number;
   if (term->direct) {
     // Xfce's -e accepts shell quoting without expansion or redirections.

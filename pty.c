@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -48,21 +49,92 @@ bool terminal_signal(Terminal *term, int number) {
   return group > 1 && group != getpgrp() && kill(-group, number) == 0;
 }
 
+// The host process directory is unrelated to the guest namespace. Only the
+// shell attached to this PTY can supply its current absolute guest path.
+static bool guest_path(const char *path, ssize_t length) {
+  if (length <= 0 || length >= 4096 || *path != '/' ||
+      !g_utf8_validate(path, length, NULL)) {
+    return false;
+  }
+  for (ssize_t start = 1; start < length;) {
+    ssize_t end = start;
+    while (end < length && path[end] != '/') {
+      end++;
+    }
+    if (end == start ||
+        (path[start] == '.' &&
+         (end == start + 1 || (end == start + 2 && path[start + 1] == '.')))) {
+      return false;
+    }
+    start = end + 1;
+  }
+  return true;
+}
+
+static void read_directory(Terminal *term) {
+  char path[4096];
+  for (int i = 0; term->directory_fd >= 0 && i < 64; i++) {
+    ssize_t length =
+        recv(term->directory_fd, path, sizeof path, MSG_DONTWAIT | MSG_TRUNC);
+    if (length < 0) {
+      break;
+    }
+    if (guest_path(path, length)) {
+      g_free(term->cwd);
+      term->cwd = g_strndup(path, length);
+    }
+  }
+}
+
+static void close_directory(Terminal *term) {
+  if (term->directory_fd >= 0) {
+    close(term->directory_fd);
+    term->directory_fd = -1;
+  }
+}
+
 bool terminal_spawn(Terminal *term) {
   if (term->child > 0 || term->fd >= 0) {
     return false;
   }
   const char *cwd = term->cwd;
+  int channel[2] = {-1, -1};
+  if (term->guest) {
+    if (!guest_path(cwd, strlen(cwd)) ||
+        socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, channel) <
+            0) {
+      return false;
+    }
+    if (channel[1] <= STDERR_FILENO) {
+      close(channel[0]);
+      close(channel[1]);
+      return false;
+    }
+  }
   struct winsize size = {.ws_row = term->rows, .ws_col = term->columns};
   term->child = forkpty(&term->fd, NULL, NULL, &size);
+  if (term->guest && term->child != 0) {
+    close(channel[1]);
+    term->directory_fd = channel[0];
+  }
   if (term->child < 0) {
+    close_directory(term);
     term->fd = -1;
     return false;
   }
   if (term->child == 0) {
     signal(SIGPIPE, SIG_DFL);
     const char *home = getenv("HOME");
-    if (*cwd && chdir(cwd) < 0) {
+    if (term->guest) {
+      char descriptor[32];
+      snprintf(descriptor, sizeof descriptor, "%d", channel[1]);
+      if (fcntl(channel[1], F_SETFD, 0) < 0 ||
+          setenv("TAIJI_DIRECTORY_FD", descriptor, 1) ||
+          setenv("TAIJI_DIRECTORY", cwd, 1)) {
+        dprintf(STDERR_FILENO, "Terminal: guest directory: %s\r\n", g_strerror(errno));
+        _exit(126);
+      }
+    } else if (*cwd && chdir(cwd) < 0) {
       dprintf(STDERR_FILENO, "Terminal: %s: %s\r\n", cwd, g_strerror(errno));
       _exit(126);
     } else if (!*cwd && home) {
@@ -86,6 +158,10 @@ bool terminal_spawn(Terminal *term) {
 }
 
 char *terminal_cwd(Terminal *term) {
+  if (term->guest) {
+    read_directory(term);
+    return g_strdup(term->cwd);
+  }
   char path[64], target[4096];
   if (term->child > 0 && term->fd >= 0) {
     pid_t children[] = {tcgetpgrp(term->fd), term->child};
@@ -147,6 +223,10 @@ GByteArray *terminal_read(Terminal *term, size_t limit) {
       term->child = 0;
     }
   }
+  if (term->guest && term->child == 0 && term->directory_fd >= 0) {
+    read_directory(term);
+    close_directory(term);
+  }
   return incoming;
 }
 
@@ -166,6 +246,7 @@ void terminal_resize(Terminal *term, int rows, int columns) {
 }
 
 void terminal_stop(Terminal *term) {
+  close_directory(term);
   if (term->fd >= 0) {
     close(term->fd);
     term->fd = -1;
