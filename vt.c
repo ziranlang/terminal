@@ -41,7 +41,9 @@ typedef struct {
   VTermState *state;
   HistoryRow *history;
   VTermPos cursor;
-  bool alternate, cursor_visible, cursor_blink, failed;
+  bool alternate, cursor_visible, cursor_blink, failed, bell;
+  int track_side;
+  VTermColor default_palette[16];
   int cursor_shape, mouse_mode, pushed_rows, trimmed;
   // A separate row cache lets full-screen scroll updates use one bulk copy.
   VTermLineInfo *lines;
@@ -503,7 +505,23 @@ static uint32_t hyperlink(const char *uri, size_t length, void *user) {
   return (uint32_t)engine->link_count;
 }
 
-static const VTermScreenCallbacks callbacks = {.damage = damage,
+static int ring_bell(void *user) {
+  Engine *engine = user;
+  engine->bell = true;
+  return 1;
+}
+
+bool terminal_engine_take_bell(int id) {
+  Engine *engine = lookup(id);
+  if (!engine || !engine->bell) {
+    return false;
+  }
+  engine->bell = false;
+  return true;
+}
+
+static const VTermScreenCallbacks callbacks = {.bell = ring_bell,
+                                               .damage = damage,
                                                .moverect = move_rect,
                                                .movecursor = move_cursor,
                                                .settermprop = property,
@@ -556,6 +574,9 @@ int terminal_engine_create(int rows, int columns, int history) {
   vterm_screen_set_damage_merge(engine->screen, VTERM_DAMAGE_ROW);
   vterm_screen_reset(engine->screen, 1);
   engine->cursor_shape = 0;
+  for (int i = 0; i < 16; i++) {
+    vterm_state_get_palette_color(engine->state, i, &engine->default_palette[i]);
+  }
   engine->id = ++next_id;
   engines[slot] = engine;
   return engine->id;
@@ -603,6 +624,61 @@ static bool write_packet(Engine *engine, const char *buffer, size_t length) {
   size_t used = vterm_input_write(engine->vt, buffer, length);
   vterm_screen_flush_damage(engine->screen);
   return used == length && !engine->failed;
+}
+
+zx_value terminal_engine_reset(int id, zx_value clear) {
+  Engine *engine = lookup(id);
+  if (!engine) {
+    return zxv_boolean(false);
+  }
+  // Cancel even an unfinished OSC/CSI, then switch back to the primary
+  // screen before resetting modes. A soft reset preserves its visible text.
+  static const char cancel[] = "\030\033[?1049l";
+  if (!write_packet(engine, cancel, engine->alternate ? sizeof cancel - 1 : 1)) {
+    return zxv_boolean(false);
+  }
+  bool hard = zxv_truth(clear);
+  vterm_screen_reset(engine->screen, hard);
+  if (hard) {
+    clear_history(engine);
+    for (int i = 0; i < engine->link_count; i++) {
+      free(engine->links[i]);
+    }
+    engine->link_count = 0;
+  }
+  vterm_state_get_cursorpos(engine->state, &engine->cursor);
+  engine->mouse_mode = engine->cursor_shape = engine->offset = 0;
+  engine->dragging_thumb = engine->selected = engine->selecting = false;
+  engine->clipboard_query = 0;
+  memset(engine->versions, 0, sizeof engine->versions);
+  all_dirty(engine);
+  return zxv_boolean(true);
+}
+
+bool terminal_engine_palette(int id, zx_value palette) {
+  Engine *engine = lookup(id);
+  if (!engine || !zxv_is_array(palette) ||
+      (zxv_length(palette) && zxv_length(palette) != 16)) {
+    return false;
+  }
+  VTermColor colors[16];
+  memcpy(colors, engine->default_palette, sizeof colors);
+  for (int i = 0; i < zxv_length(palette); i++) {
+    zx_value entry = zxv_get(palette, zxv_number(i));
+    double value = zxv_as_number(entry);
+    if (!zxv_is_number(entry) || !(value >= 0 && value <= 0xffffff) ||
+        (int)value != value) {
+      return false;
+    }
+    int color = (int)value;
+    vterm_color_rgb(&colors[i], color >> 16, color >> 8, color);
+  }
+  for (int i = 0; i < 16; i++) {
+    vterm_state_set_palette_color(engine->state, i, &colors[i]);
+  }
+  memset(engine->versions, 0, sizeof engine->versions);
+  all_dirty(engine);
+  return true;
 }
 
 bool terminal_engine_write(int id, const char *bytes, size_t length) {

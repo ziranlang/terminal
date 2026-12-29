@@ -3,6 +3,7 @@
 #include "services.h"
 
 #include <math.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,6 +24,8 @@ static void release_terminal(void *term) {
   g_byte_array_unref(session->output);
   g_free(session->font);
   g_free(session->cwd);
+  g_free(session->program);
+  g_strfreev(session->argv);
   g_free(session->pixels);
   g_free(session);
 }
@@ -176,7 +179,29 @@ static ZxValue open_session(ZxRuntime *r, const ZxValue *args, size_t count) {
   term->columns = 80;
   term->fd = term->status = -1;
   term->output = g_byte_array_new();
-  bool started = terminal_spawn(term, shell, cwd, command);
+  term->cwd = g_strdup(cwd);
+  term->direct = *command && count > 5 && args[5].type == ZX_BOOLEAN && args[5].number;
+  if (term->direct) {
+    // Xfce's -e accepts shell quoting without expansion or redirections.
+    if (g_shell_parse_argv(command, NULL, &term->argv, NULL)) {
+      term->program = g_strdup(term->argv[0]);
+    }
+  } else {
+    term->program = g_strdup(shell);
+    term->argv = g_new0(char *, 4);
+    if (count > 6 && args[6].type == ZX_BOOLEAN && args[6].number) {
+      char *name = g_path_get_basename(shell);
+      term->argv[0] = g_strconcat("-", name, NULL);
+      g_free(name);
+    } else {
+      term->argv[0] = g_strdup(shell);
+    }
+    if (*command) {
+      term->argv[1] = g_strdup("-c");
+      term->argv[2] = g_strdup(command);
+    }
+  }
+  bool started = term->program && *term->program && terminal_spawn(term);
   free(shell);
   free(cwd);
   free(command);
@@ -240,7 +265,7 @@ static ZxValue text_value(ZxRuntime *r, char *text) {
 static ZxValue session(ZxRuntime *r, const ZxValue *args, size_t count) {
   Pool *pool = get_pool(args, count);
   int id = exact_integer(args, count, 1, 0, G_MAXINT);
-  int op = exact_integer(args, count, 2, TERMINAL_CLOSE, TERMINAL_PROFILE);
+  int op = exact_integer(args, count, 2, TERMINAL_CLOSE, TERMINAL_RELAUNCH);
   guint index;
   Terminal *term = get_session(pool, id, &index);
   if (!term) {
@@ -255,6 +280,16 @@ static ZxValue session(ZxRuntime *r, const ZxValue *args, size_t count) {
   case TERMINAL_CLOSE:
     g_ptr_array_remove_index_fast(pool->sessions, index);
     return zx_boolean(true);
+  case TERMINAL_FOREGROUND:
+    return zx_boolean(terminal_foreground(term));
+  case TERMINAL_SIGNAL: {
+    static const int signals[] = {SIGHUP,  SIGINT,  SIGQUIT, SIGKILL,
+                                  SIGTERM, SIGSTOP, SIGCONT};
+    int index = exact_integer(args, count, 0, 0, G_N_ELEMENTS(signals) - 1);
+    return zx_boolean(terminal_signal(term, signals[index]));
+  }
+  case TERMINAL_RELAUNCH:
+    return zx_boolean(term->status >= 0 && terminal_spawn(term));
   case TERMINAL_DIRECTORY:
     return text_value(r, terminal_cwd(term));
   case TERMINAL_PROFILE:
@@ -358,7 +393,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   }
   const ZxValue *items = request.heap->items;
   double command = zx_check_number(items, request.heap->length, 0, "terminal service");
-  if (!(command >= TERMINAL_CREATE && command <= TERMINAL_CAPABILITIES) ||
+  if (!(command >= TERMINAL_CREATE && command <= TERMINAL_MEASURE) ||
       floor(command) != command) {
     zx_error("invalid terminal service command");
   }
@@ -373,6 +408,21 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     zx_set(r, result, zx_utf8(r, "clipboard"),
            zx_boolean(platform_clipboard_read_sync != NULL));
     zx_set(r, result, zx_utf8(r, "reason"), zx_utf8(r, ""));
+    return result;
+  }
+  case TERMINAL_MEASURE: {
+    char *font = zx_check_string(r, args, count, 0, NULL, "terminal.measure");
+    Terminal metrics = {.font = terminal_font(font),
+                        .font_size = number(args, count, 1, 8, 72)};
+    free(font);
+    if (!metrics.font) {
+      return zx_null();
+    }
+    terminal_measure(&metrics);
+    g_free(metrics.font);
+    ZxValue result = zx_object(r, NULL, NULL, 0);
+    zx_set(r, result, zx_utf8(r, "width"), zx_number(metrics.cell_width));
+    zx_set(r, result, zx_utf8(r, "height"), zx_number(metrics.cell_height));
     return result;
   }
   case TERMINAL_CREATE:

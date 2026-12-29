@@ -21,12 +21,17 @@ export interface Profile {
   cursorShape: number;
   allowBold: boolean;
   ambiguousWidthWide?: boolean;
+  palette?: number[];
+  scrollOnOutput?: boolean;
+  scrollbar?: "left" | "right" | "hidden";
 }
 
 export interface SessionState {
   title: string;
   status: number;
   clipboard: string | null;
+  activity: boolean;
+  bell: boolean;
 }
 
 export type Backdrop = { readonly __terminalBackdrop: true };
@@ -99,6 +104,32 @@ export declare function directory(arg0: SessionPool, arg1: number): string;
 export declare function poll(arg0: SessionPool, arg1: number): SessionState | null;
 
 export declare function close(arg0: SessionPool, arg1: number): void;
+
+export declare function measure(
+  arg0: string,
+  arg1: number
+): { width: number; height: number } | null;
+
+export declare function reset(arg0: SessionPool, arg1: number, arg2: boolean): boolean;
+
+export declare function relaunch(arg0: SessionPool, arg1: number): boolean;
+
+export declare function sendSignal(
+  arg0: SessionPool,
+  arg1: number,
+  arg2: string
+): boolean;
+
+export declare function hasForegroundJob(arg0: SessionPool, arg1: number): boolean;
+
+export declare function launch(
+  arg0: SessionPool,
+  arg1: string,
+  arg2: string,
+  arg3: string,
+  arg4: number,
+  arg5: { direct?: boolean; login?: boolean }
+): number;
 
 export declare function open(
   arg0: SessionPool,

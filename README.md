@@ -134,11 +134,32 @@ an allocation/output failure sets `failed` and the caller must close.
 before dropping the owning UI. The OS provider reaps only its own children;
 a child exit stays visible until its session closes. `poll` reads a bounded
 batch, feeds the engine, forwards replies and reports
-`{title,status,clipboard}`; -1 runs, otherwise the exit code or 128+signal.
+`{title,status,clipboard,activity,bell}`. Status is -1 while running, then
+the exit code or 128+signal. Activity records received output. Bell records
+one or more BEL events since the last poll, excluding OSC terminators.
 Pending writes survive backpressure and are retried; closing cancels queued
 I/O.
 
-`profile` sets font, colors, history, bold and cursor appearance. `frame`
+`launch(pool,shell,cwd,command,history,options)` accepts `login` for a shell
+with a leading dash in argv[0] and `direct` for a quoted command line.
+Direct commands use GLib argument parsing and `execvp` without a shell.
+`open` retains shell `-c` semantics. `hasForegroundJob` detects a direct
+command or another foreground group. `sendSignal` accepts HUP, INT, QUIT,
+KILL, TERM, STOP and CONT. Only the current PTY foreground group can be
+addressed. `relaunch` requires a fully drained, exited session and retains
+its screen and scrollback. `reset(pool,id,false)` resets VT modes while
+preserving output. Pass true to clear the screen and history too.
+
+`measure(font,size)` returns pixel cell dimensions before a PTY opens.
+`profile` sets font, colors, history, bold and cursor appearance. It also
+accepts `scrollOnOutput`, a `scrollbar` position of left, right or hidden,
+and a 16-entry RGB `palette` (empty restores defaults). These operations
+reuse the pinned MIT libvterm state, palette and screen callbacks at
+`a09642850ce14c89366fc951941549e69c91793e`. The existing Linux GLib and
+Pango provider owns argument parsing and font measurement. No additional
+host libraries are required.
+
+`frame`
 resizes the model and PTY and returns an image handle. During sustained output,
 updates group for up to 80 ms after a draw while input and replies continue.
 Idle reads, exit, resize and profile changes end the wait. Terminal palette colors are independent of system styling around

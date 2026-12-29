@@ -30,9 +30,29 @@ void terminal_queue(Terminal *term, const char *bytes, size_t length) {
   }
 }
 
-bool terminal_spawn(Terminal *term, const char *shell, const char *cwd,
-                    const char *command) {
-  term->cwd = g_strdup(cwd);
+bool terminal_foreground(Terminal *term) {
+  if (term->fd < 0 || term->child <= 0) {
+    return false;
+  }
+  pid_t group = tcgetpgrp(term->fd);
+  return group > 0 && (term->direct || group != term->child);
+}
+
+bool terminal_signal(Terminal *term, int number) {
+  if (term->fd < 0 || term->child <= 0) {
+    return false;
+  }
+  // Resolve the target from this master on every request. A client never
+  // supplies a PID, and zero must never target the host process group.
+  pid_t group = tcgetpgrp(term->fd);
+  return group > 1 && group != getpgrp() && kill(-group, number) == 0;
+}
+
+bool terminal_spawn(Terminal *term) {
+  if (term->child > 0 || term->fd >= 0) {
+    return false;
+  }
+  const char *cwd = term->cwd;
   struct winsize size = {.ws_row = term->rows, .ws_col = term->columns};
   term->child = forkpty(&term->fd, NULL, NULL, &size);
   if (term->child < 0) {
@@ -50,12 +70,8 @@ bool terminal_spawn(Terminal *term, const char *shell, const char *cwd,
     }
     setenv("TERM", "xterm-256color", 1);
     setenv("COLORTERM", "truecolor", 1);
-    if (*command) {
-      execlp(shell, shell, "-c", command, (char *)NULL);
-    } else {
-      execlp(shell, shell, (char *)NULL);
-    }
-    dprintf(STDERR_FILENO, "Terminal: %s: %s\r\n", shell, g_strerror(errno));
+    execvp(term->program, term->argv);
+    dprintf(STDERR_FILENO, "Terminal: %s: %s\r\n", term->program, g_strerror(errno));
     _exit(127);
   }
   int flags = fcntl(term->fd, F_GETFL);
@@ -64,6 +80,8 @@ bool terminal_spawn(Terminal *term, const char *shell, const char *cwd,
     terminal_stop(term);
     return false;
   }
+  term->status = -1;
+  g_byte_array_set_size(term->output, 0);
   return true;
 }
 

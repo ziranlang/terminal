@@ -15,7 +15,8 @@ typedef struct {
   pid_t child;
   GByteArray *output;
   int rows, columns;
-  char *cwd;
+  char *cwd, *program, **argv;
+  bool direct;
   cairo_surface_t *surface;
   bool monospace;
   uint32_t background;
@@ -25,7 +26,9 @@ typedef struct {
   size_t pixels_length;
 } Terminal;
 
-bool terminal_spawn(Terminal *, const char *, const char *, const char *);
+bool terminal_spawn(Terminal *);
+bool terminal_foreground(Terminal *);
+bool terminal_signal(Terminal *, int);
 void terminal_stop(Terminal *);
 GByteArray *terminal_read(Terminal *, size_t limit);
 void terminal_resize(Terminal *, int rows, int columns);

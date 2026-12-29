@@ -5,11 +5,12 @@ static void zx_module_init(void) {
       "export type SessionPool = { readonly __terminalPool: true; };\n"
       "export type Backdrop = { readonly __terminalBackdrop: true; };\n"
       "export interface SessionState { title: string; status: number; "
-      "clipboard: string | null; }\n"
+      "clipboard: string | null; activity: boolean; bell: boolean; }\n"
       "export interface Profile { font: string; size: number; history: number; "
       "foreground: number; background: number; cursor: number; "
       "selectionForeground: number; selectionBackground: number; cursorShape: "
-      "number; allowBold: boolean; ambiguousWidthWide?: boolean; }\n"
+      "number; allowBold: boolean; ambiguousWidthWide?: boolean; palette?: number[]; "
+      "scrollOnOutput?: boolean; scrollbar?: \"left\" | \"right\" | \"hidden\"; }\n"
       "export interface TerminalCapabilities { version: number; pty: boolean; "
       "drawing: boolean; clipboard: boolean; reason: string; }\n"
       "export declare const dispose: (pool: SessionPool) => void;\n"
@@ -23,6 +24,18 @@ static void zx_module_init(void) {
       "export declare const writeSession: (contents: string) => boolean;\n"
       "export declare const open: (pool: SessionPool, shell: string, cwd: "
       "string, command: string, history: number) => number;\n"
+      "export declare const launch: (pool: SessionPool, shell: string, cwd: string, "
+      "command: string, history: number, options: { direct?: boolean; login?: boolean; "
+      "}) => number;\n"
+      "export declare const hasForegroundJob: (pool: SessionPool, id: number) => "
+      "boolean;\n"
+      "export declare const sendSignal: (pool: SessionPool, id: number, signal: "
+      "string) => boolean;\n"
+      "export declare const relaunch: (pool: SessionPool, id: number) => boolean;\n"
+      "export declare const reset: (pool: SessionPool, id: number, clear: boolean) => "
+      "boolean;\n"
+      "export declare const measure: (font: string, size: number) => { width: number; "
+      "height: number } | null;\n"
       "export declare const close: (pool: SessionPool, id: number) => void;\n"
       "export declare const poll: (pool: SessionPool, id: number) => "
       "SessionState | null;\n"
@@ -60,6 +73,12 @@ static void zx_module_init(void) {
   zxv_export("readSession", zxv_import("./client.c", "terminal_read_session"));
   zxv_export("writeSession", zxv_import("./client.c", "terminal_write_session"));
   zxv_export("open", zxv_import("./client.c", "terminal_open_session"));
+  zxv_export("launch", zxv_import("./client.c", "terminal_launch"));
+  zxv_export("hasForegroundJob", zxv_import("./client.c", "terminal_has_job"));
+  zxv_export("sendSignal", zxv_import("./client.c", "terminal_send_signal"));
+  zxv_export("relaunch", zxv_import("./client.c", "terminal_relaunch"));
+  zxv_export("reset", zxv_import("./client.c", "terminal_reset"));
+  zxv_export("measure", zxv_import("./client.c", "terminal_measure_font"));
   zxv_export("close", zxv_import("./client.c", "terminal_close_session"));
   zxv_export("poll", zxv_import("./client.c", "terminal_poll"));
   zxv_export("directory", zxv_import("./client.c", "terminal_directory"));
@@ -70,11 +89,9 @@ static void zx_module_init(void) {
   zxv_export("paste", zxv_import("./client.c", "terminal_paste"));
   zxv_export("pointer", zxv_import("./client.c", "terminal_pointer"));
   zxv_export("selection", zxv_import("./client.c", "terminal_selection_text"));
-  zxv_export(
-      "find", zxv_import("./client.c", "terminal_find_text"));
+  zxv_export("find", zxv_import("./client.c", "terminal_find_text"));
   zxv_export("scrollOffset", zxv_import("./client.c", "terminal_scroll_offset"));
   zxv_export("linkAt", zxv_import("./client.c", "terminal_link_at_point"));
   zxv_export("capabilities", zxv_import("./client.c", "terminal_capabilities"));
-  zxv_export(
-      "scroll", zxv_import("./client.c", "terminal_scroll_session"));
+  zxv_export("scroll", zxv_import("./client.c", "terminal_scroll_session"));
 }

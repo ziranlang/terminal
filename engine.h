@@ -6,6 +6,9 @@
 
 int terminal_engine_create(int rows, int columns, int history);
 void terminal_engine_close(int id);
+zx_value terminal_engine_reset(int id, zx_value clear);
+bool terminal_engine_take_bell(int id);
+bool terminal_engine_palette(int id, zx_value palette);
 zx_value terminal_engine_feed(int id, zx_value bytes);
 // Private transport. Each string code unit holds one raw PTY byte.
 int terminal_engine_feed_octets(int id, zx_value bytes, int budget);
