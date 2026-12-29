@@ -1247,6 +1247,49 @@ static bool continued(Engine *engine, int row) {
   return info && info->continuation;
 }
 
+// A double-width glyph can move to the next line with one unused column
+// at the right margin. Keep explicitly printed spaces in the selection.
+static int logical_width(Engine *engine, int row) {
+  int width = row_width(engine, row);
+  if (width > 1 && row + 1 < engine->rows && continued(engine, row + 1)) {
+    VTermScreenCell cell;
+    get_cell(engine, (Point){row, width - 1}, &cell);
+    if (!cell.chars[0]) {
+      get_cell(engine, (Point){row + 1, 0}, &cell);
+      if (cell.width == 2) {
+        width--;
+      }
+    }
+  }
+  return width;
+}
+
+static bool previous_logical_cell(Engine *engine, Point *point) {
+  if (point->column > 0) {
+    point->column--;
+    return true;
+  }
+  if (point->row <= (engine->alternate ? 0 : -engine->history_count) ||
+      !continued(engine, point->row)) {
+    return false;
+  }
+  point->column = logical_width(engine, --point->row) - 1;
+  return true;
+}
+
+static bool next_logical_cell(Engine *engine, Point *point) {
+  if (point->column + 1 < logical_width(engine, point->row)) {
+    point->column++;
+    return true;
+  }
+  if (point->row + 1 == engine->rows || !continued(engine, point->row + 1)) {
+    return false;
+  }
+  point->row++;
+  point->column = 0;
+  return true;
+}
+
 static zx_value scalar(uint32_t code) {
   zx_value text = zxv_string("");
   if (code > 0xffff && code <= 0x10ffff) {
@@ -1355,19 +1398,22 @@ zx_value terminal_engine_select(int id, int row, int column, int mode) {
     int first = column, last = column;
     int start = point.row, end = point.row;
     if (mode == 6) {
-      int width = row_width(engine, point.row);
+      int width = logical_width(engine, point.row);
       if (first >= width) {
         first = width - 1;
       }
       last = first;
-      int category = word_class(engine, (Point){point.row, first});
-      while (first > 0 &&
-             word_class(engine, (Point){point.row, first - 1}) == category) {
-        first--;
+      Point left = {start, first}, right = left;
+      int category = word_class(engine, left);
+      while (previous_logical_cell(engine, &left) &&
+             word_class(engine, left) == category) {
+        start = left.row;
+        first = left.column;
       }
-      while (last + 1 < width &&
-             word_class(engine, (Point){point.row, last + 1}) == category) {
-        last++;
+      while (next_logical_cell(engine, &right) &&
+             word_class(engine, right) == category) {
+        end = right.row;
+        last = right.column;
       }
     } else {
       while (start > (engine->alternate ? 0 : -engine->history_count) &&
@@ -1422,7 +1468,84 @@ static zx_value pad_end(zx_value text, double width) {
              : zxv_concat(text, zxv_repeat(zxv_string(" "), width - length));
 }
 
-zx_value terminal_engine_selection(int id) {
+static zx_value html_color(uint32_t color) {
+  char value[8] = "#000000";
+  for (int i = 6; i > 0; --i, color >>= 4) {
+    value[i] = "0123456789abcdef"[color & 15];
+  }
+  return zxv_string(value);
+}
+
+// Only generated CSS enters attributes. PTY characters are text, even inside
+// OSC 8 hyperlinks, so the selection cannot introduce HTML elements or URLs.
+static zx_value html_line(Engine *engine, int row, int begin, int end, bool wrapped) {
+  VTermScreenCell cell;
+  while (!wrapped && end > begin) {
+    get_cell(engine, (Point){row, end - 1}, &cell);
+    if (cell.chars[0] && (cell.chars[0] != ' ' || cell.chars[1])) {
+      break;
+    }
+    end--;
+  }
+  zx_value parts = zxv_array();
+  int count = 0;
+  uint32_t fg = 0, bg = 0, style = 0;
+  for (int column = begin; column < end; column++) {
+    get_cell(engine, (Point){row, column}, &cell);
+    if (cell.chars[0] == UINT32_MAX) {
+      continue;
+    }
+    VTermScreenCellAttrs a = cell.attrs;
+    uint32_t ink = rgb(engine, a.reverse ? &cell.bg : &cell.fg);
+    uint32_t paper = rgb(engine, a.reverse ? &cell.fg : &cell.bg);
+    if (a.conceal) {
+      ink = paper;
+    }
+    uint32_t attrs = a.bold | a.italic << 1 | a.underline << 2 | a.strike << 4;
+    if (!count || ink != fg || paper != bg || style != attrs) {
+      fg = ink;
+      bg = paper;
+      style = attrs;
+      zx_value tag =
+          zxv_string(count ? "</span><span style=\"color:" : "<span style=\"color:");
+      tag = zxv_concat(tag, html_color(fg));
+      tag = zxv_concat(tag, zxv_string(";background-color:"));
+      tag = zxv_concat(tag, html_color(bg));
+      if (a.bold) {
+        tag = zxv_concat(tag, zxv_string(";font-weight:bold"));
+      }
+      if (a.italic) {
+        tag = zxv_concat(tag, zxv_string(";font-style:italic"));
+      }
+      if (a.underline || a.strike) {
+        tag = zxv_concat(tag, zxv_string(";text-decoration:"));
+        if (a.underline) {
+          tag = zxv_concat(tag, zxv_string("underline"));
+        }
+        if (a.strike) {
+          tag = zxv_concat(tag,
+                           zxv_string(a.underline ? " line-through" : "line-through"));
+        }
+      }
+      zxv_set(parts, zxv_number(count++), zxv_concat(tag, zxv_string("\">")));
+    }
+    zx_value escaped = cell.chars[0] ? zxv_string("") : zxv_string(" ");
+    for (int at = 0; at < VTERM_MAX_CHARS_PER_CELL && cell.chars[at]; at++) {
+      uint32_t ch = cell.chars[at];
+      escaped = zxv_concat(escaped, ch == '<'   ? zxv_string("&lt;")
+                                    : ch == '>' ? zxv_string("&gt;")
+                                    : ch == '&' ? zxv_string("&amp;")
+                                                : scalar(ch));
+    }
+    zxv_set(parts, zxv_number(count++), escaped);
+  }
+  if (count) {
+    zxv_set(parts, zxv_number(count), zxv_string("</span>"));
+  }
+  return zxv_join_items(parts, zxv_string(""));
+}
+
+static zx_value selection_text(int id, bool html) {
   Engine *engine = lookup(id);
   if (!engine || !engine->selected) {
     return zxv_string("");
@@ -1433,17 +1556,18 @@ zx_value terminal_engine_selection(int id) {
   zx_value lines = zxv_array();
   for (int row = start; row <= last.row && row < engine->rows; row++) {
     int begin = row == first.row ? first.column : 0;
-    int end = row_width(engine, row);
+    int end = logical_width(engine, row);
     if (row == last.row && last.column + 1 < end) {
       end = last.column + 1;
     }
     bool wrapped = row < last.row && continued(engine, row + 1);
-    zx_value line = ascii_history(engine, row);
+    zx_value line =
+        html ? html_line(engine, row, begin, end, wrapped) : ascii_history(engine, row);
     if (zxv_is_string(line)) {
-      if (wrapped) {
+      if (!html && wrapped) {
         line = pad_end(line, end);
       }
-      if (begin || end < zxv_length(line)) {
+      if (!html && (begin || end < zxv_length(line))) {
         line = zxv_units(line, begin, end - begin);
       }
     } else {
@@ -1468,14 +1592,29 @@ zx_value terminal_engine_selection(int id) {
     }
     zxv_set(lines, zxv_number(row - start), line);
   }
-  return zxv_join_items(lines, zxv_string(""));
+  zx_value contents = zxv_join_items(lines, zxv_string(""));
+  return html ? zxv_concat(zxv_concat(zxv_string("<pre>"), contents),
+                           zxv_string("</pre>"))
+              : contents;
+}
+
+zx_value terminal_engine_selection(int id) {
+  return selection_text(id, false);
+}
+
+zx_value terminal_engine_selection_html(int id) {
+  return selection_text(id, true);
 }
 
 // Regex spans are UTF-8 byte offsets. Literal searches use ZX code units.
-// Both are mapped back to display columns, including wide and combined cells.
-static int search_column(zx_value columns, int index) {
-  return zxv_is_array(columns) ? (int)zxv_as_number(zxv_get(columns, zxv_number(index)))
-                               : index;
+// Record the physical cell for every unit of a logical line. Single ASCII
+// history rows can use their offsets directly, without allocating a map.
+static Point search_point(zx_value cells, int row, int index) {
+  if (!zxv_is_array(cells)) {
+    return (Point){row, index};
+  }
+  int64_t offset = (int64_t)zxv_as_number(zxv_get(cells, zxv_number(index)));
+  return (Point){row + (int)(offset / COLUMN_LIMIT), (int)(offset % COLUMN_LIMIT)};
 }
 
 static int search_rows(Engine *engine, zx_value needle, int direction, bool sensitive,
@@ -1492,41 +1631,59 @@ static int search_rows(Engine *engine, zx_value needle, int direction, bool sens
                : direction < 0 ? engine->rows - 1
                                : oldest;
   int row = origin;
-  // Only the first pass through the origin is constrained by the selection.
-  for (long long step = 0; step < (long long)count + (resume && wrap);
-       step++, row += direction) {
+  // Visit each logical line once, then revisit the unrestricted origin on wrap.
+  for (long long remaining = count; remaining > 0 || (!remaining && resume && wrap);) {
     if (row < oldest || row >= engine->rows) {
       if (!wrap) {
         break;
       }
       row = direction < 0 ? engine->rows - 1 : oldest;
     }
-    zx_value text = ascii_history(engine, row);
-    zx_value columns = zxv_null();
-    int width = row_width(engine, row);
+    int head = row, tail = row;
+    while (head > oldest && continued(engine, head)) {
+      head--;
+    }
+    while (tail + 1 < engine->rows && continued(engine, tail + 1)) {
+      tail++;
+    }
+    bool initial = remaining == count;
+    remaining -= tail - head + 1;
+    row = direction < 0 ? head - 1 : tail + 1;
+    zx_value text = head == tail ? ascii_history(engine, head) : zxv_null();
+    zx_value cells = zxv_null();
     if (zxv_is_string(text)) {
       if (zxv_char_code(needle, zxv_length(needle) - 1) == ' ') {
-        text = pad_end(text, width);
+        text = pad_end(text, row_width(engine, head));
       }
       if (!sensitive) {
         text = zxv_method0(text, "toLowerCase");
       }
     } else {
-      text = zxv_string("");
-      columns = zxv_array();
-      for (int column = 0; column < width; column++) {
-        VTermScreenCell cell;
-        get_cell(engine, (Point){row, column}, &cell);
-        zx_value part = cell_text(&cell);
-        if (!sensitive) {
-          part = zxv_method0(part, "toLowerCase");
+      zx_value lines = zxv_array();
+      cells = zxv_array();
+      int units = 0;
+      for (int line = head; line <= tail; line++) {
+        int width = logical_width(engine, line);
+        zx_value fragment = zxv_string("");
+        for (int column = 0; column < width; column++) {
+          VTermScreenCell cell;
+          get_cell(engine, (Point){line, column}, &cell);
+          zx_value part = cell_text(&cell);
+          if (!sensitive) {
+            part = zxv_method0(part, "toLowerCase");
+          }
+          fragment = zxv_concat(fragment, part);
+          for (int at = 0; at < zxv_length(part); at++) {
+            if (units == 1 << 20) {
+              return -2;
+            }
+            zxv_set(cells, zxv_number(units++),
+                    zxv_number((double)(line - head) * COLUMN_LIMIT + column));
+          }
         }
-        size_t start = (size_t)zxv_length(text);
-        text = zxv_concat(text, part);
-        for (size_t at = start; at < zxv_length(text); at++) {
-          zxv_set(columns, zxv_number(at), zxv_number(column));
-        }
+        zxv_set(lines, zxv_number(line - head), fragment);
       }
+      text = zxv_join_items(lines, zxv_string(""));
     }
     size_t length = (size_t)zxv_length(text);
     char *bytes = NULL;
@@ -1540,7 +1697,7 @@ static int search_rows(Engine *engine, zx_value needle, int direction, bool sens
       }
       length = strlen(bytes);
     }
-    int found = -1, through = -1;
+    Point found = {0, -1}, through = {0, -1};
     size_t cursor = 0, byte = 0;
     int unit = 0;
     while (cursor < length) {
@@ -1579,36 +1736,37 @@ static int search_rows(Engine *engine, zx_value needle, int direction, bool sens
         end = start + (int)zxv_length(needle) - 1;
         cursor = (size_t)end + 1;
       }
-      start = search_column(columns, start);
-      end = search_column(columns, end);
-      if (zxv_is_array(columns) && end + 1 < width) {
+      Point from = search_point(cells, head, start);
+      Point to = search_point(cells, head, end);
+      if (zxv_is_array(cells) && to.column + 1 < row_width(engine, to.row)) {
         VTermScreenCell cell;
-        get_cell(engine, (Point){row, end}, &cell);
+        get_cell(engine, to, &cell);
         if (cell.width == 2) {
-          end++;
+          to.column++;
         }
       }
-      if (resume && !step &&
-          (direction < 0 ? end >= first.column : start <= last.column)) {
+      if (resume && initial &&
+          (direction < 0 ? !before(to, first) : !before(last, from))) {
         continue;
       }
+      Point left = from, right = to;
       if (whole &&
-          ((start && word_class(engine, (Point){row, start - 1}) == 1) ||
-           (end + 1 < width && word_class(engine, (Point){row, end + 1}) == 1))) {
+          ((previous_logical_cell(engine, &left) && word_class(engine, left) == 1) ||
+           (next_logical_cell(engine, &right) && word_class(engine, right) == 1))) {
         continue;
       }
-      found = start;
-      through = end;
+      found = from;
+      through = to;
       if (direction > 0) {
         break;
       }
     }
     free(bytes);
-    if (found >= 0) {
-      engine->anchor = (Point){row, found};
-      engine->caret = (Point){row, through};
+    if (found.column >= 0) {
+      engine->anchor = found;
+      engine->caret = through;
       engine->selected = true;
-      engine->offset = row < 0 ? -row : 0;
+      engine->offset = found.row < 0 ? -found.row : 0;
       all_dirty(engine);
       return 1;
     }
@@ -1692,32 +1850,6 @@ zx_value terminal_engine_colors(int id, unsigned foreground, unsigned background
   return zxv_boolean(true);
 }
 
-static bool previous_link_cell(Engine *engine, Point *point) {
-  if (point->column > 0) {
-    point->column--;
-    return true;
-  }
-  if (point->row <= (engine->alternate ? 0 : -engine->history_count) ||
-      !continued(engine, point->row)) {
-    return false;
-  }
-  point->column = row_width(engine, --point->row) - 1;
-  return true;
-}
-
-static bool next_link_cell(Engine *engine, Point *point) {
-  if (point->column + 1 < row_width(engine, point->row)) {
-    point->column++;
-    return true;
-  }
-  if (point->row + 1 == engine->rows || !continued(engine, point->row + 1)) {
-    return false;
-  }
-  point->row++;
-  point->column = 0;
-  return true;
-}
-
 static bool link_token_cell(Engine *engine, Point point, VTermScreenCell *cell) {
   get_cell(engine, point, cell);
   uint32_t ch = cell->chars[0];
@@ -1744,7 +1876,7 @@ zx_value terminal_engine_link(int id, int row, int column) {
   }
   Point start = point, previous = point;
   size_t cells = 0;
-  while (previous_link_cell(engine, &previous) &&
+  while (previous_logical_cell(engine, &previous) &&
          link_token_cell(engine, previous, &cell)) {
     if (++cells == 8192) {
       return zxv_null();
@@ -1768,7 +1900,7 @@ zx_value terminal_engine_link(int id, int row, int column) {
     if (byte_length >= 8192) {
       return zxv_null();
     }
-  } while (next_link_cell(engine, &start) && link_token_cell(engine, start, &cell));
+  } while (next_logical_cell(engine, &start) && link_token_cell(engine, start, &cell));
 
   int scheme = -1, scheme_length = 0;
   for (size_t at = 0; at <= pointer; at++) {

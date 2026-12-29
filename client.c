@@ -1,9 +1,54 @@
+#include "../color/names.h"
 #include "commands.h"
 #include "engine.h"
 #include <stddef.h>
 #include <ziran_value.h>
 
 zx_value terminal_utf8(zx_value text);
+
+// Desktop color names and X-style RGB with 1 to 4 digits per component.
+zx_value terminal_parse_color(zx_value text) {
+  if (!zxv_is_string(text) || !zxv_length(text) || zxv_length(text) > 128) {
+    return zxv_number(-1);
+  }
+  int length = (int)zxv_length(text);
+  if (zxv_char_code(text, 0) != '#') {
+    char name[129];
+    for (int i = 0; i < length; i++) {
+      int ch = (int)zxv_char_code(text, i);
+      if (!ch || ch > 127) {
+        return zxv_number(-1);
+      }
+      name[i] = (char)ch;
+    }
+    name[length] = 0;
+    return zxv_number(zx_color_named(name, 1));
+  }
+  int digits = (length - 1) / 3;
+  if (!digits || digits > 4 || 1 + digits * 3 != length) {
+    return zxv_number(-1);
+  }
+  int maximum = (1 << (4 * digits)) - 1;
+  int result = 0;
+  for (int i = 1; i < length;) {
+    int channel = 0;
+    for (int j = 0; j < digits; j++) {
+      int ch = (int)zxv_char_code(text, i++);
+      if (ch >= 'A' && ch <= 'F') {
+        ch += 'a' - 'A';
+      }
+      if (ch >= '0' && ch <= '9') {
+        channel = channel * 16 + ch - '0';
+      } else if (ch >= 'a' && ch <= 'f') {
+        channel = channel * 16 + ch - 'a' + 10;
+      } else {
+        return zxv_number(-1);
+      }
+    }
+    result = result * 256 + (channel * 255 + maximum / 2) / maximum;
+  }
+  return zxv_number(result);
+}
 
 static zx_value array(const zx_value *values, size_t count) {
   zx_value result = zxv_array();
@@ -585,6 +630,13 @@ zx_value terminal_selection_text(zx_value pool, zx_value id) {
   zx_value entry = record(pool, id);
   return zxv_equal(entry, zxv_null()) ? zxv_string("")
                                       : terminal_engine_selection(engine_id(entry));
+}
+
+zx_value terminal_selection_html(zx_value pool, zx_value id) {
+  zx_value entry = record(pool, id);
+  return zxv_equal(entry, zxv_null())
+             ? zxv_string("")
+             : terminal_engine_selection_html(engine_id(entry));
 }
 
 zx_value terminal_find_text(zx_value pool, zx_value id, zx_value query,

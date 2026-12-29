@@ -26,6 +26,7 @@ bool terminal_engine_track(int id, int x, int y, int mode, int button);
 zx_value terminal_engine_history(int id, int limit);
 zx_value terminal_engine_select(int id, int row, int column, int mode);
 zx_value terminal_engine_selection(int id);
+zx_value terminal_engine_selection_html(int id);
 int terminal_engine_search(int id, zx_value query, int direction, zx_value options);
 zx_value terminal_engine_find(int id, zx_value query, int direction);
 zx_value terminal_engine_mouse(int id, int row, int column, int mode, int button,

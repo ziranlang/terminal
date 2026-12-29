@@ -75,7 +75,11 @@ export declare function search(
   }
 ): number;
 
+export declare function selectionHtml(arg0: SessionPool, arg1: number): string;
+
 export declare function selection(arg0: SessionPool, arg1: number): string;
+
+export declare function parseColor(arg0: string): number;
 
 export declare function pointer(
   arg0: SessionPool,

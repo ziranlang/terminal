@@ -41,6 +41,7 @@ static void zx_module_init(void) {
       "export declare const select: (id: number, row: number, column: number, "
       "mode: number) => boolean;\n"
       "export declare const selection: (id: number) => string;\n"
+      "export declare const selectionHtml: (id: number) => string;\n"
       "export declare const search: (id: number, query: string, direction: number, "
       "options: { matchCase?: boolean; wholeWord?: boolean; regex?: boolean; wrap?: "
       "boolean; restart?: boolean }) => number;\n"
@@ -82,6 +83,7 @@ static void zx_module_init(void) {
   zxv_export("history", zxv_import("./vt.c", "terminal_engine_history"));
   zxv_export("select", zxv_import("./vt.c", "terminal_engine_select"));
   zxv_export("selection", zxv_import("./vt.c", "terminal_engine_selection"));
+  zxv_export("selectionHtml", zxv_import("./vt.c", "terminal_engine_selection_html"));
   zxv_export("search", zxv_import("./vt.c", "terminal_engine_search"));
   zxv_export("find", zxv_import("./vt.c", "terminal_engine_find"));
   zxv_export("mouse", zxv_import("./vt.c", "terminal_engine_mouse"));

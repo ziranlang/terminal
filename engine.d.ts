@@ -130,6 +130,8 @@ export declare function search(
   }
 ): number;
 
+export declare function selectionHtml(arg0: number): string;
+
 export declare function selection(arg0: number): string;
 
 export declare function select(

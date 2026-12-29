@@ -111,13 +111,17 @@ try {
   or palette change.
 - `select(id,row,column,mode)` modes: 0 start, 1 extend, 2 finish, 3 all,
   4 clear, 6 Unicode word, 7 logical line. `selection` trims trailing spaces
-  and joins soft-wrapped lines. `find` searches history and screen; uppercase
+  and joins soft-wrapped lines. `selectionHtml` returns the same text in a
+  preformatted fragment with escaped characters, resolved foreground and background
+  colors, bold, italic, underline and strikethrough. `find` searches history and screen; uppercase
   queries are case-sensitive, others use Unicode lowercase matching.
   `search(id,query,direction,options)` advances by match, including on the
   same row. Use +1 for forward and -1 for backward. Set `restart` to begin
   at the corresponding edge of history. Options include `matchCase`,
   `wholeWord`, `regex` (Ziran text expressions) and `wrap` (default true).
-  Matches stay within one physical row. Empty matches are skipped. The result
+  Matches span soft wraps, including the boundary between history and the screen.
+  Hard breaks separate matches. A logical line is limited to 1,048,576 UTF-16
+  units during search. Empty matches are skipped. The result
   is 1 for a match, 0 for none, -1 for an invalid expression or -2 if the
   search exceeded resources. The session entry takes the pool before `id`.
   `linkAt` recognizes printed HTTP(S) URLs and email addresses across
@@ -229,3 +233,8 @@ the snapshot. The state and screen units include `vterm.h` to agree on a private
 12-codepoint cell capacity for emoji sequences. The public libvterm default
 remains six. Unicode word classification compiles from the pinned SDK text
 module's `unicode.h`.
+
+The session entry also provides `parseColor(text)` for desktop color options.
+It returns a packed RGB number for CSS and X11 names (including numbered shades)
+or `#RGB`, `#RRGGBB`, `#RRRGGGBBB` and `#RRRRGGGGBBBB`. Invalid input returns
+`-1`. Name resolution uses the shared `ziran/color` table.

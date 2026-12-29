@@ -2,6 +2,7 @@
 
 static void zx_module_init(void) {
   zxv_type_source(
+      "export declare const parseColor: (text: string) => number;\n"
       "export type SessionPool = { readonly __terminalPool: true; };\n"
       "export type Backdrop = { readonly __terminalBackdrop: true; };\n"
       "export interface SessionState { title: string; status: number; "
@@ -54,6 +55,8 @@ static void zx_module_init(void) {
       "y: number, mode: number, button: number, mods: number) => boolean;\n"
       "export declare const selection: (pool: SessionPool, id: number) => "
       "string;\n"
+      "export declare const selectionHtml: (pool: SessionPool, id: number) => "
+      "string;\n"
       "export declare const search: (pool: SessionPool, id: number, query: string, "
       "direction: number, options: { matchCase?: boolean; wholeWord?: boolean; regex?: "
       "boolean; wrap?: boolean; restart?: boolean }) => number;\n"
@@ -91,7 +94,9 @@ static void zx_module_init(void) {
   zxv_export("key", zxv_import("./client.c", "terminal_key"));
   zxv_export("paste", zxv_import("./client.c", "terminal_paste"));
   zxv_export("pointer", zxv_import("./client.c", "terminal_pointer"));
+  zxv_export("parseColor", zxv_import("./client.c", "terminal_parse_color"));
   zxv_export("selection", zxv_import("./client.c", "terminal_selection_text"));
+  zxv_export("selectionHtml", zxv_import("./client.c", "terminal_selection_html"));
   zxv_export("search", zxv_import("./client.c", "terminal_search"));
   zxv_export("find", zxv_import("./client.c", "terminal_find_text"));
   zxv_export("scrollOffset", zxv_import("./client.c", "terminal_scroll_offset"));
