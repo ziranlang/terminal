@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "terminal.h"
+#include "windows.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -10,6 +11,7 @@
 #include <stdlib.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -117,6 +119,12 @@ static void close_directory(Terminal *term) {
     close(term->directory_fd);
     term->directory_fd = -1;
   }
+}
+
+static void close_process(Terminal *term) {
+  close(term->process_fd);
+  term->process_fd = -1;
+  term->child = 0;
 }
 
 bool terminal_spawn(Terminal *term) {
@@ -245,7 +253,13 @@ GByteArray *terminal_read(Terminal *term, size_t limit) {
       break;
     }
   }
-  if (term->child > 0 && term->fd < 0) {
+  if (term->process_fd >= 0 && term->fd < 0) {
+    int status = window_process_status(term->process_fd);
+    if (status >= 0) {
+      term->status = status;
+      close_process(term);
+    }
+  } else if (term->child > 0 && term->fd < 0) {
     int status;
     pid_t child = waitpid(term->child, &status, WNOHANG);
     if (child == term->child) {
@@ -283,6 +297,10 @@ void terminal_stop(Terminal *term) {
   if (term->fd >= 0) {
     close(term->fd);
     term->fd = -1;
+  }
+  if (term->process_fd >= 0) {
+    (void)syscall(SYS_pidfd_send_signal, term->process_fd, SIGKILL, NULL, 0);
+    close_process(term);
   }
   if (term->child > 0) {
     pid_t child;

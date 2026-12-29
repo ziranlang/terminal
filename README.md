@@ -135,6 +135,10 @@ try {
   search exceeded resources. The session entry takes the pool before `id`.
   `linkAt` recognizes printed HTTP(S) URLs and email addresses across
   soft-wrapped rows up to 8,192 bytes.
+- `save(id)` returns the complete state as a byte string: the unfinished input,
+  modes, both screens, history, selection and queued output. `load(state)`
+  makes a new engine that continues identically. Only the same image can read
+  it, and any other data gives 0.
 - `mouse` emits terminal mouse reports only when the application enabled the
   mode; Shift or a scrolled viewport leaves selection to the caller.
 - OSC 52: `takeClipboard` consumes a pending write; `info().clipboardRequested`
@@ -174,6 +178,18 @@ KILL, TERM, STOP and CONT. Only the current PTY foreground group can be
 addressed. `relaunch` requires a fully drained, exited session and retains
 its screen and scrollback. `reset(pool,id,false)` resets VT modes while
 preserving output. Pass true to clear the screen and history too.
+
+Separate processes of one user exchange messages and running sessions.
+`openPort(group)` makes this process reachable under a group name, and
+`touchPort` marks it as the one used last. `sendMessage(group,text)` reaches the
+most recently used other process of the group. It returns `false` when none
+accepts it within two seconds. `moveSession(pool,id,group,text)` hands over a
+session with its program, screen, history and folder, and removes it here only
+after the receiver confirmed. `receiveMessage(port,pool)` returns `{text,session}`
+or `null`. `session` is 0 for a plain message. The first call lets later
+messages wake the UI loop. The sockets are in `$XDG_RUNTIME_DIR/ziran-terminal`,
+which only the user can open. Each `TAIJI_ROOT` has its own groups. A moved
+session reports its exit status on Linux 6.15 or later, and 255 on older kernels.
 
 Under `TAIJI_ROOT`, `cwd` is an absolute guest path. An empty `cwd` uses
 `TAIJI_DIRECTORY`. The child receives its own `TAIJI_DIRECTORY` and a

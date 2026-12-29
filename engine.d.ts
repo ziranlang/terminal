@@ -145,6 +145,10 @@ export declare function history(arg0: number, arg1: number): boolean;
 
 export declare function scroll(arg0: number, arg1: number): boolean;
 
+export declare function load(arg0: string): number;
+
+export declare function save(arg0: number): string | null;
+
 export declare function setEncoding(arg0: number, arg1: string): boolean;
 
 export declare function paste(arg0: number, arg1: number[]): boolean;

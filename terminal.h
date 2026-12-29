@@ -12,6 +12,7 @@
 /* Linux resources for a session. The ZX engine owns the screen and history. */
 typedef struct {
   int id, fd, directory_fd, status;
+  int process_fd; /* Watches a child that another window started, or -1. */
   pid_t child;
   GByteArray *output;
   int rows, columns;

@@ -4,6 +4,7 @@
     "sources": [
       "pty.c",
       "draw.c",
+      "windows.c",
       "bindings.c"
     ],
     "packages": [

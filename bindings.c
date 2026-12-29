@@ -1,5 +1,6 @@
 #include "commands.h"
 #include "terminal.h"
+#include "windows.h"
 #include "services.h"
 
 #include <math.h>
@@ -178,7 +179,7 @@ static ZxValue open_session(ZxRuntime *r, const ZxValue *args, size_t count) {
   Terminal *term = g_new0(Terminal, 1);
   term->rows = 24;
   term->columns = 80;
-  term->fd = term->directory_fd = term->status = -1;
+  term->fd = term->directory_fd = term->process_fd = term->status = -1;
   term->output = g_byte_array_new();
   const char *root = getenv("TAIJI_ROOT");
   term->guest = root && *root;
@@ -269,10 +270,117 @@ static ZxValue text_value(ZxRuntime *r, char *text) {
   return value;
 }
 
+/* A string with one byte in each code unit. */
+static bool byte_string(const ZxValue *args, size_t count, size_t index,
+                        GByteArray *bytes) {
+  if (index >= count || args[index].type != ZX_STRING) {
+    return false;
+  }
+  const ZxHeap *text = args[index].heap;
+  g_byte_array_set_size(bytes, (guint)text->length);
+  for (size_t i = 0; i < text->length; i++) {
+    if (text->text[i] > 255) {
+      return false;
+    }
+    bytes->data[i] = (guint8)text->text[i];
+  }
+  return true;
+}
+
+static ZxValue octet_string(ZxRuntime *r, const guint8 *bytes, size_t length) {
+  uint16_t *units = g_new(uint16_t, length + 1);
+  for (size_t i = 0; i < length; i++) {
+    units[i] = bytes[i];
+  }
+  ZxValue text = zx_string(r, units, length);
+  g_free(units);
+  return text;
+}
+
+typedef struct {
+  ZxRuntime *runtime;
+  WindowPort *port;
+  Terminal *arrived; /* Waits for the portable engine to accept its state. */
+  bool woken;
+} Port;
+
+static void dispose_port(void *data) {
+  Port *port = data;
+  if (port->woken && port->runtime->wake) {
+    port->runtime->wake(port->runtime, window_port_descriptor(port->port), 0);
+  }
+  if (port->arrived) {
+    /* The sender keeps the session, so only the copies of its descriptors close. */
+    window_forget(port->arrived);
+    release_terminal(port->arrived);
+  }
+  window_port_close(port->port);
+  g_free(port);
+}
+
+static const ZxClass port_class = {"TerminalWindowPort", dispose_port, NULL};
+
+static ZxValue open_port(ZxRuntime *r, const ZxValue *args, size_t count) {
+  char *group = zx_check_string(r, args, count, 0, NULL, "terminal.openPort");
+  WindowPort *opened = window_port_open(group);
+  free(group);
+  if (!opened) {
+    return zx_null();
+  }
+  Port *port = g_new0(Port, 1);
+  port->runtime = r;
+  port->port = opened;
+  return zx_userdata(r, &port_class, port, zx_object(r, NULL, NULL, 0));
+}
+
+static ZxValue receive(ZxRuntime *r, const ZxValue *args, size_t count) {
+  Port *port = zx_check_userdata(args, count, 0, &port_class, "terminal window port");
+  if (!port->woken && r->wake) {
+    port->woken = r->wake(r, window_port_descriptor(port->port), 1) == 0;
+  }
+  WindowMessage message;
+  if (port->arrived || !window_port_receive(port->port, &message)) {
+    return zx_null();
+  }
+  ZxValue result = zx_object(r, NULL, NULL, 0);
+  zx_set(r, result, zx_utf8(r, "text"), text_value(r, message.text));
+  if (message.session) {
+    gsize length;
+    const guint8 *bytes = g_variant_get_fixed_array(message.state, &length, 1);
+    zx_set(r, result, zx_utf8(r, "state"), octet_string(r, bytes, length));
+    g_variant_unref(message.state);
+    port->arrived = message.session;
+  }
+  return result;
+}
+
+/* Returns the new session's identifier, true for a plain message, or false. */
+static ZxValue confirm(const ZxValue *args, size_t count) {
+  Port *port = zx_check_userdata(args, count, 0, &port_class, "terminal window port");
+  Pool *pool = zx_check_userdata(args, count, 1, &pool_class, "terminal session pool");
+  bool accepted = count > 2 && args[2].type == ZX_BOOLEAN && args[2].number;
+  Terminal *term = port->arrived;
+  port->arrived = NULL;
+  if (term && (pool->sessions->len >= 64 || pool->next_session == G_MAXINT)) {
+    accepted = false;
+  }
+  accepted = window_port_confirm(port->port, accepted);
+  if (!term || !accepted) {
+    if (term) {
+      window_forget(term);
+      release_terminal(term);
+    }
+    return zx_boolean(accepted);
+  }
+  term->id = ++pool->next_session;
+  g_ptr_array_add(pool->sessions, term);
+  return zx_number(term->id);
+}
+
 static ZxValue session(ZxRuntime *r, const ZxValue *args, size_t count) {
   Pool *pool = get_pool(args, count);
   int id = exact_integer(args, count, 1, 0, G_MAXINT);
-  int op = exact_integer(args, count, 2, TERMINAL_CLOSE, TERMINAL_ENCODING);
+  int op = exact_integer(args, count, 2, TERMINAL_CLOSE, TERMINAL_MOVE);
   guint index;
   Terminal *term = get_session(pool, id, &index);
   if (!term) {
@@ -300,6 +408,20 @@ static ZxValue session(ZxRuntime *r, const ZxValue *args, size_t count) {
     bool changed = terminal_encoding(term, name);
     free(name);
     return zx_boolean(changed);
+  }
+  case TERMINAL_MOVE: {
+    char *group = zx_check_string(r, args, count, 0, NULL, "terminal.moveSession");
+    char *text = zx_check_string(r, args, count, 1, NULL, "terminal.moveSession");
+    GByteArray *state = g_byte_array_new();
+    bool moved = byte_string(args, count, 2, state) &&
+                 window_send_session(group, text, term, state->data, state->len);
+    g_byte_array_unref(state);
+    free(text);
+    free(group);
+    if (moved) {
+      g_ptr_array_remove_index_fast(pool->sessions, index);
+    }
+    return zx_boolean(moved);
   }
   case TERMINAL_RELAUNCH:
     return zx_boolean(term->status >= 0 && terminal_spawn(term));
@@ -340,12 +462,7 @@ static ZxValue transport(ZxRuntime *r, const ZxValue *args, size_t count) {
     ZxValue result = zx_object(r, NULL, NULL, 0);
     // Use one string code unit per octet. The ZX parser owns decoding across
     // read boundaries, including split UTF-8, escape sequences and NULs.
-    uint16_t *units = g_new(uint16_t, bytes->len + 1);
-    for (guint i = 0; i < bytes->len; i++) {
-      units[i] = bytes->data[i];
-    }
-    ZxValue payload = zx_string(r, units, bytes->len);
-    g_free(units);
+    ZxValue payload = octet_string(r, bytes->data, bytes->len);
     zx_set(r, result, zx_utf8(r, "bytes"), payload);
     zx_set(r, result, zx_utf8(r, "status"), zx_number(term->status));
     zx_set(r, result, zx_utf8(r, "writable"), zx_boolean(term->fd >= 0));
@@ -406,7 +523,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   }
   const ZxValue *items = request.heap->items;
   double command = zx_check_number(items, request.heap->length, 0, "terminal service");
-  if (!(command >= TERMINAL_CREATE && command <= TERMINAL_MEASURE) ||
+  if (!(command >= TERMINAL_CREATE && command <= TERMINAL_PORT_SEND) ||
       floor(command) != command) {
     zx_error("invalid terminal service command");
   }
@@ -437,6 +554,25 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
     zx_set(r, result, zx_utf8(r, "width"), zx_number(metrics.cell_width));
     zx_set(r, result, zx_utf8(r, "height"), zx_number(metrics.cell_height));
     return result;
+  }
+  case TERMINAL_PORT_OPEN:
+    return open_port(r, args, count);
+  case TERMINAL_PORT_TOUCH: {
+    Port *port = zx_check_userdata(args, count, 0, &port_class, "terminal window port");
+    window_port_touch(port->port);
+    return zx_boolean(true);
+  }
+  case TERMINAL_PORT_RECEIVE:
+    return receive(r, args, count);
+  case TERMINAL_PORT_CONFIRM:
+    return confirm(args, count);
+  case TERMINAL_PORT_SEND: {
+    char *group = zx_check_string(r, args, count, 0, NULL, "terminal.sendMessage");
+    char *text = zx_check_string(r, args, count, 1, NULL, "terminal.sendMessage");
+    bool sent = window_send(group, text);
+    free(text);
+    free(group);
+    return zx_boolean(sent);
   }
   case TERMINAL_CREATE:
     return create(r);

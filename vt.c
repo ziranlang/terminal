@@ -1,5 +1,6 @@
 #include "engine_access.h"
 #include "vterm.h"
+#include "vt_state_io.h"
 #include "../text/unicode.h"
 #include "../text/regex.h"
 #include "../text/encoding.h"
@@ -606,6 +607,207 @@ void terminal_engine_close(int id) {
     free(engine);
     return;
   }
+}
+
+enum { STATE_FORMAT = 1, ROW_CELLS = 0, ROW_TEXT, ROW_PEN };
+
+static void state_text(StateStream *stream, char **text, size_t *length, size_t limit) {
+  STATE_IO(stream, *length);
+  if (stream->load && !stream->failed && *length) {
+    *text = *length <= limit ? malloc(*length + 1) : NULL;
+    if (!*text) {
+      stream->failed = true;
+      return;
+    }
+    (*text)[*length] = 0;
+  }
+  state_io(stream, *text, *length);
+}
+
+// Rows that share a pen keep sharing it, so moved history needs no more memory.
+static void state_row(Engine *engine, StateStream *stream, HistoryRow *row,
+                      HistoryPen **pen) {
+  int kind = !row->pen ? ROW_CELLS : row->pen == *pen ? ROW_TEXT : ROW_PEN;
+  kind = state_byte(stream, kind);
+  STATE_IO(stream, row->columns);
+  STATE_IO(stream, row->wrapped);
+  if (row->columns < 1 || row->columns > COLUMN_LIMIT || kind > ROW_PEN ||
+      (kind == ROW_TEXT && stream->load && !*pen)) {
+    stream->failed = true;
+  }
+  if (stream->failed) {
+    return;
+  }
+  if (kind == ROW_CELLS) {
+    if (stream->load) {
+      static VTermScreenCell cells[COLUMN_LIMIT];
+      load_cells(stream, cells, row->columns);
+      row->cells = zxv_copy_words(cells, (size_t)row->columns * sizeof *cells /
+                                             sizeof(uint32_t));
+      stream->failed |= !row->cells;
+    } else {
+      save_cells(stream, row->cells, row->columns);
+    }
+    return;
+  }
+  if (kind == ROW_PEN) {
+    HistoryPen *next = stream->load ? calloc(1, sizeof *next) : row->pen;
+    if (!next) {
+      stream->failed = true;
+      return;
+    }
+    STATE_IO(stream, next->printed);
+    STATE_IO(stream, next->blank);
+    if (stream->load && *pen && !(*pen)->refs) {
+      free(*pen);
+    }
+    *pen = next;
+  }
+  uint16_t width = stream->load ? 0 : (uint16_t)zxv_length(row->text);
+  STATE_IO(stream, width);
+  char text[COLUMN_LIMIT];
+  if (width > row->columns) {
+    stream->failed = true;
+    return;
+  }
+  for (int i = 0; !stream->load && i < width; i++) {
+    text[i] = (char)zxv_char_code(row->text, i);
+  }
+  state_io(stream, text, width);
+  if (stream->load && !stream->failed) {
+    row->text = zxv_string_from_utf8(text, width);
+    row->pen = *pen;
+    row->pen->refs++;
+  }
+}
+
+static void engine_io(Engine *engine, StateStream *stream) {
+  STATE_IO(stream, engine->history_limit);
+  int count = engine->history_count;
+  STATE_IO(stream, count);
+  if (stream->load && (count < 0 || count > engine->history_limit ||
+                       (count && !history_capacity(engine, count)))) {
+    stream->failed = true;
+  }
+  HistoryPen *pen = NULL;
+  for (int i = 0; i < count && !stream->failed; i++) {
+    int at = stream->load ? i : (engine->history_start + i) % engine->history_capacity;
+    state_row(engine, stream, &engine->history[at], &pen);
+    if (stream->load && !stream->failed) {
+      engine->history_count = i + 1;
+    }
+  }
+  if (stream->load && pen && !pen->refs) {
+    free(pen);
+  }
+  terminal_state_io(engine->state, stream);
+  terminal_screen_io(engine->screen, stream);
+  STATE_IO(stream, engine->offset);
+  STATE_IO(stream, engine->cursor);
+  STATE_IO(stream, engine->alternate);
+  STATE_IO(stream, engine->cursor_visible);
+  STATE_IO(stream, engine->cursor_blink);
+  STATE_IO(stream, engine->bell);
+  STATE_IO(stream, engine->track_side);
+  STATE_IO(stream, engine->cursor_shape);
+  STATE_IO(stream, engine->mouse_mode);
+  STATE_IO(stream, engine->pushed_rows);
+  STATE_IO(stream, engine->trimmed);
+  state_io(stream, engine->lines, (size_t)engine->rows * sizeof *engine->lines);
+  STATE_IO(stream, engine->selected);
+  STATE_IO(stream, engine->anchor);
+  STATE_IO(stream, engine->caret);
+  STATE_IO(stream, engine->title);
+  STATE_IO(stream, engine->title_length);
+  int links = engine->link_count;
+  STATE_IO(stream, links);
+  for (int i = 0; i < links && i < 128 && !stream->failed; i++) {
+    size_t length = stream->load ? 0 : strlen(engine->links[i]);
+    state_text(stream, &engine->links[i], &length, 4096);
+    if (!length) {
+      stream->failed = true;
+    }
+    engine->link_count = stream->failed ? i : i + 1;
+  }
+  state_text(stream, (char **)&engine->output, &engine->output_length, OUTPUT_LIMIT);
+  // An oversized copy is only counted. Its text ends where it was refused.
+  const size_t limit = 1024 * 1024;
+  if (state_byte(stream, engine->clipboard_length > limit)) {
+    engine->clipboard_length = limit + 1;
+  } else {
+    state_text(stream, &engine->clipboard, &engine->clipboard_length, limit);
+  }
+  STATE_IO(stream, engine->clipboard_pending);
+  STATE_IO(stream, engine->clipboard_query);
+  STATE_IO(stream, engine->charset.held);
+  STATE_IO(stream, engine->charset.count);
+  if (stream->load) {
+    engine->output_capacity = engine->output_length;
+    stream->failed |= links < 0 || links > 128 || engine->offset < 0 ||
+                      engine->offset > engine->history_count ||
+                      engine->title_length >= sizeof engine->title ||
+                      (unsigned)engine->charset.count > sizeof engine->charset.held;
+  }
+}
+
+zx_value terminal_engine_save(int id) {
+  Engine *engine = lookup(id);
+  if (!engine || engine->failed) {
+    return zxv_null();
+  }
+  vterm_screen_flush_damage(engine->screen);
+  StateStream stream = {0};
+  state_expect(&stream, STATE_FORMAT);
+  STATE_IO(&stream, engine->rows);
+  STATE_IO(&stream, engine->columns);
+  size_t length = engine->charset.set ? strlen(engine->charset.set->name) : 0;
+  char *name = engine->charset.set ? (char *)engine->charset.set->name : NULL;
+  state_text(&stream, &name, &length, 31);
+  engine_io(engine, &stream);
+  zx_value state = stream.failed || stream.length > UINT_MAX
+                       ? zxv_null()
+                       : zxv_bytes_from(stream.data, (unsigned)stream.length);
+  free(stream.data);
+  return state;
+}
+
+int terminal_engine_load(zx_value state) {
+  unsigned length = zxv_is_string(state) ? (unsigned)zxv_length(state) : 0;
+  unsigned short *units = malloc(((size_t)length + 1) * sizeof *units);
+  if (!units) {
+    return 0;
+  }
+  zxv_unit_data(state, units, length);
+  // Narrow in place. Each byte lands at or before the unit that it came from.
+  unsigned char *bytes = (unsigned char *)units;
+  for (unsigned i = 0; i < length; i++) {
+    bytes[i] = (unsigned char)units[i];
+  }
+  StateStream stream = {.data = bytes, .length = length, .load = true};
+  int rows = 0, columns = 0;
+  size_t used = 0;
+  char *name = NULL;
+  state_expect(&stream, STATE_FORMAT);
+  STATE_IO(&stream, rows);
+  STATE_IO(&stream, columns);
+  state_text(&stream, &name, &used, 31);
+  int id = stream.failed ? 0 : terminal_engine_create(rows, columns, -1);
+  if (id) {
+    Engine *engine = lookup(id);
+    if (!name || zxv_truth(terminal_engine_encoding(id, zxv_string(name)))) {
+      engine_io(engine, &stream);
+    } else {
+      stream.failed = true;
+    }
+    all_dirty(engine);
+    if (stream.failed || stream.at != stream.length || engine->failed) {
+      terminal_engine_close(id);
+      id = 0;
+    }
+  }
+  free(name);
+  free(bytes);
+  return id;
 }
 
 static bool byte_array(zx_value bytes, size_t limit) {

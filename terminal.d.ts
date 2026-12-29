@@ -34,6 +34,13 @@ export interface SessionState {
   bell: boolean;
 }
 
+export type WindowPort = { readonly __terminalWindow: true };
+
+export interface WindowMessage {
+  text: string;
+  session: number;
+}
+
 export type Backdrop = { readonly __terminalBackdrop: true };
 
 export declare function scroll(
@@ -141,6 +148,24 @@ export declare function setEncoding(
   arg1: number,
   arg2: string
 ): boolean;
+
+export declare function moveSession(
+  arg0: SessionPool,
+  arg1: number,
+  arg2: string,
+  arg3: string
+): boolean;
+
+export declare function sendMessage(arg0: string, arg1: string): boolean;
+
+export declare function receiveMessage(
+  arg0: WindowPort,
+  arg1: SessionPool
+): WindowMessage | null;
+
+export declare function touchPort(arg0: WindowPort): void;
+
+export declare function openPort(arg0: string): WindowPort | null;
 
 export declare function relaunch(arg0: SessionPool, arg1: number): boolean;
 

@@ -22,6 +22,10 @@ zx_value terminal_engine_key(int id, zx_value name, int modifiers);
 zx_value terminal_engine_encoding(int id, zx_value name);
 bool terminal_engine_encodable(int id, zx_value text);
 zx_value terminal_engine_paste(int id, zx_value bytes);
+// The whole state as a byte string, and a new engine with that state. Only an
+// engine from the same image can read it. Failure gives null and 0.
+zx_value terminal_engine_save(int id);
+int terminal_engine_load(zx_value state);
 zx_value terminal_engine_scroll(int id, int rows);
 #define TERMINAL_TRACK_WIDTH 12
 bool terminal_engine_track(int id, int x, int y, int mode, int button);

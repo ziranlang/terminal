@@ -28,6 +28,16 @@ static void zx_module_init(void) {
       "export declare const launch: (pool: SessionPool, shell: string, cwd: string, "
       "command: string, history: number, options: { direct?: boolean; login?: boolean; "
       "encoding?: string; }) => number;\n"
+      "export type WindowPort = { readonly __terminalWindow: true; };\n"
+      "export interface WindowMessage { text: string; session: number; }\n"
+      "export declare const openPort: (group: string) => WindowPort | null;\n"
+      "export declare const touchPort: (port: WindowPort) => void;\n"
+      "export declare const receiveMessage: (port: WindowPort, pool: SessionPool) => "
+      "WindowMessage | null;\n"
+      "export declare const sendMessage: (group: string, text: string) => boolean;\n"
+      "export declare const moveSession: (pool: SessionPool, id: number, group: "
+      "string, "
+      "text: string) => boolean;\n"
       "export declare const setEncoding: (pool: SessionPool, id: number, name: string) "
       "=> boolean;\n"
       "export declare const encodable: (pool: SessionPool, id: number, text: string) "
@@ -87,6 +97,11 @@ static void zx_module_init(void) {
   zxv_export("hasForegroundJob", zxv_import("./client.c", "terminal_has_job"));
   zxv_export("sendSignal", zxv_import("./client.c", "terminal_send_signal"));
   zxv_export("relaunch", zxv_import("./client.c", "terminal_relaunch"));
+  zxv_export("openPort", zxv_import("./client.c", "terminal_open_port"));
+  zxv_export("touchPort", zxv_import("./client.c", "terminal_touch_port"));
+  zxv_export("receiveMessage", zxv_import("./client.c", "terminal_receive_message"));
+  zxv_export("sendMessage", zxv_import("./client.c", "terminal_send_message"));
+  zxv_export("moveSession", zxv_import("./client.c", "terminal_move_session"));
   zxv_export("setEncoding", zxv_import("./client.c", "terminal_set_encoding"));
   zxv_export("encodable", zxv_import("./client.c", "terminal_encodable"));
   zxv_export("reset", zxv_import("./client.c", "terminal_reset"));

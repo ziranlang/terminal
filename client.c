@@ -201,6 +201,26 @@ zx_value terminal_measure_font(zx_value font, zx_value size) {
   return zxv_equal(result, zxv_undefined()) ? zxv_null() : result;
 }
 
+static void add_entry(zx_value pool, zx_value id, int engine) {
+  zx_value entry = zxv_object();
+  field(entry, "id", id);
+  field(entry, "engine", zxv_number(engine));
+  field(entry, "pending", zxv_array());
+  field(entry, "readLimit", zxv_number(1024));
+  field(entry, "incoming", zxv_null());
+  field(entry, "title", property(terminal_engine_info(engine), "title"));
+  field(entry, "cellWidth", zxv_number(0));
+  field(entry, "cellHeight", zxv_number(0));
+  field(entry, "writable", zxv_boolean(1));
+  zx_value sessions = property(pool, "sessions");
+  size_t index = 0;
+  while (index < zxv_length(sessions) &&
+         !zxv_equal(zxv_get(sessions, zxv_number(index)), zxv_null())) {
+    index++;
+  }
+  zxv_set(sessions, zxv_number(index), entry);
+}
+
 zx_value terminal_launch(zx_value pool, zx_value shell, zx_value cwd, zx_value command,
                          zx_value history, zx_value options) {
   if (zxv_equal(host_pool(pool), zxv_undefined())) {
@@ -231,23 +251,7 @@ zx_value terminal_launch(zx_value pool, zx_value shell, zx_value cwd, zx_value c
     terminal_engine_close(engine);
     return id;
   }
-  zx_value entry = zxv_object();
-  field(entry, "id", id);
-  field(entry, "engine", zxv_number(engine));
-  field(entry, "pending", zxv_array());
-  field(entry, "readLimit", zxv_number(1024));
-  field(entry, "incoming", zxv_null());
-  field(entry, "title", zxv_string(""));
-  field(entry, "cellWidth", zxv_number(0));
-  field(entry, "cellHeight", zxv_number(0));
-  field(entry, "writable", zxv_boolean(1));
-  zx_value sessions = property(pool, "sessions");
-  size_t index = 0;
-  while (index < zxv_length(sessions) &&
-         !zxv_equal(zxv_get(sessions, zxv_number(index)), zxv_null())) {
-    index++;
-  }
-  zxv_set(sessions, zxv_number(index), entry);
+  add_entry(pool, id, engine);
   return id;
 }
 
@@ -311,12 +315,7 @@ zx_value terminal_relaunch(zx_value pool, zx_value id) {
   return terminal_reset(pool, id, zxv_boolean(0));
 }
 
-void terminal_close_session(zx_value pool, zx_value id) {
-  zx_value entry = record(pool, id);
-  if (zxv_equal(entry, zxv_null())) {
-    return;
-  }
-  session(host_pool(pool), id, TERMINAL_CLOSE, NULL, 0);
+static void drop_entry(zx_value pool, zx_value entry) {
   terminal_engine_close(engine_id(entry));
   zx_value sessions = property(pool, "sessions");
   for (size_t i = 0; i < zxv_length(sessions); i++) {
@@ -324,6 +323,95 @@ void terminal_close_session(zx_value pool, zx_value id) {
       zxv_set(sessions, zxv_number(i), zxv_null());
     }
   }
+}
+
+void terminal_close_session(zx_value pool, zx_value id) {
+  zx_value entry = record(pool, id);
+  if (!zxv_equal(entry, zxv_null())) {
+    session(host_pool(pool), id, TERMINAL_CLOSE, NULL, 0);
+    drop_entry(pool, entry);
+  }
+}
+
+// Windows of the same user reach each other through named groups. A message goes
+// to the window of a group that had the focus last.
+zx_value terminal_open_port(zx_value group) {
+  zx_value port = request(TERMINAL_PORT_OPEN, &group, 1);
+  return zxv_equal(port, zxv_undefined()) ? zxv_null() : port;
+}
+
+void terminal_touch_port(zx_value port) {
+  request(TERMINAL_PORT_TOUCH, &port, 1);
+}
+
+zx_value terminal_send_message(zx_value group, zx_value text) {
+  zx_value args[] = {group, text};
+  return true_result(request(TERMINAL_PORT_SEND, args, 2));
+}
+
+// Hand a session with its running program, screen and history to another window.
+// It stays here unless that window confirms that it took over.
+zx_value terminal_move_session(zx_value pool, zx_value id, zx_value group,
+                               zx_value text) {
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null())) {
+    return zxv_boolean(0);
+  }
+  int engine = engine_id(entry);
+  zx_value incoming = property(entry, "incoming");
+  zx_value bytes =
+      zxv_equal(incoming, zxv_null()) ? zxv_string("") : property(incoming, "bytes");
+  while (zxv_length(bytes)) {
+    int used = terminal_engine_feed_octets(engine, bytes, TERMINAL_TRANSFER_LIMIT);
+    if (!used) {
+      return zxv_boolean(0);
+    }
+    bytes = zxv_units_after(bytes, used);
+  }
+  field(entry, "incoming", zxv_null());
+  while (terminal_engine_has_output(engine) || zxv_length(property(entry, "pending"))) {
+    if (!flush(pool, id, entry)) {
+      return zxv_boolean(0);
+    }
+  }
+  zx_value state = terminal_engine_save(engine);
+  if (zxv_equal(state, zxv_null())) {
+    return zxv_boolean(0);
+  }
+  zx_value values[] = {group, text, state};
+  if (!zxv_truth(true_result(session(host_pool(pool), id, TERMINAL_MOVE, values, 3)))) {
+    return zxv_boolean(0);
+  }
+  drop_entry(pool, entry);
+  return zxv_boolean(1);
+}
+
+zx_value terminal_receive_message(zx_value port, zx_value pool) {
+  zx_value message = request(TERMINAL_PORT_RECEIVE, &port, 1);
+  if (zxv_equal(message, zxv_null())) {
+    return message;
+  }
+  zx_value state = property(message, "state");
+  int engine = 0;
+  bool moved = !zxv_equal(state, zxv_undefined());
+  if (moved) {
+    engine = terminal_engine_load(state);
+  }
+  zx_value args[] = {port, host_pool(pool), zxv_boolean(!moved || engine)};
+  zx_value taken = request(TERMINAL_PORT_CONFIRM, args, 3);
+  if (!zxv_truth(taken)) {
+    if (engine) {
+      terminal_engine_close(engine);
+    }
+    return zxv_null();
+  }
+  if (moved) {
+    add_entry(pool, taken, engine);
+  }
+  zx_value result = zxv_object();
+  field(result, "text", property(message, "text"));
+  field(result, "session", moved ? taken : zxv_number(0));
+  return result;
 }
 
 void terminal_dispose(zx_value pool) {
