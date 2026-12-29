@@ -69,6 +69,9 @@ keeps its image handle.
 | `view`: typed layout and event wiring | Yes, with a session provider | Loads; a local session needs a provider |
 | Configuration/session files | XDG paths below | Unavailable (`null` reads, `false` writes) |
 
+With `TAIJI_ROOT` set, `loadBackdrop` and an absolute font path name a file in that
+guest root. Links and parent folders are refused. Elsewhere they name a host file.
+
 The browser opens no replacement shell. Show `capabilities().reason` before
 offering an unavailable local-session action. A provider failure throws; a
 closed session returns `null` from `poll`; an exited session keeps its status

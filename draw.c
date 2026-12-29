@@ -1,6 +1,7 @@
 #include "terminal.h"
 #include "commands.h"
 #include "platform/x11/surface.h"
+#include "../namespace/path-codec.h"
 
 #include <fontconfig/fontconfig.h>
 #include <limits.h>
@@ -40,37 +41,84 @@ void terminal_measure(Terminal *term) {
   g_object_unref(context);
 }
 
-char *terminal_font(const char *name) {
-  if (!g_path_is_absolute(name)) {
-    return g_strdup(*name ? name : "monospace");
+/* Open a file that the user named and store a path that reaches it. In Taiji the
+ * name belongs to the guest root, where links are refused. */
+static int open_named(const char *name, char path[32]) {
+  const char *guest = getenv("TAIJI_ROOT");
+  int fd = -1;
+  if (guest && *guest) {
+    int root = open(guest, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    fd = root < 0 ? -1 : fs_open_rooted(root, name);
+    if (root >= 0) {
+      close(root);
+    }
+  } else {
+    fd = open(name, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
   }
-  FcConfig *config = FcConfigGetCurrent();
-  if (!FcConfigAppFontAddFile(config, (const FcChar8 *)name)) {
-    return NULL;
+  struct stat st;
+  if (fd >= 0 && (fstat(fd, &st) || !S_ISREG(st.st_mode))) {
+    close(fd);
+    fd = -1;
   }
-  FcPattern *pattern = FcFreeTypeQuery((const FcChar8 *)name, 0, NULL, NULL);
+  snprintf(path, 32, "/proc/self/fd/%d", fd);
+  return fd;
+}
+
+static char *load_font(const char *path) {
+  FcPattern *pattern = FcFreeTypeQuery((const FcChar8 *)path, 0, NULL, NULL);
   FcChar8 *family;
   char *result = NULL;
-  if (pattern) {
-    if (FcPatternGetString(pattern, FC_FAMILY, 0, &family) == FcResultMatch) {
-      result = g_strdup((const char *)family);
-    }
-    FcPatternDestroy(pattern);
-  }
-  if (result) {
+  if (pattern && FcPatternGetString(pattern, FC_FAMILY, 0, &family) == FcResultMatch &&
+      FcConfigAppFontAddFile(FcConfigGetCurrent(), (const FcChar8 *)path)) {
+    result = g_strdup((const char *)family);
     pango_font_map_changed(pango_cairo_font_map_get_default());
+  }
+  if (pattern) {
+    FcPatternDestroy(pattern);
   }
   return result;
 }
 
-cairo_surface_t *terminal_load_backdrop(const char *path) {
+char *terminal_font(const char *name) {
+  if (!g_path_is_absolute(name)) {
+    return g_strdup(*name ? name : "monospace");
+  }
+  /* The font library reopens a file by its path. Keep one descriptor open for
+   * each font so that the path stays valid. */
+  static GHashTable *loaded;
+  if (!loaded) {
+    loaded = g_hash_table_new(g_str_hash, g_str_equal);
+  }
+  char *family = g_hash_table_lookup(loaded, name);
+  if (!family) {
+    char path[32];
+    int fd = open_named(name, path);
+    if (fd < 0) {
+      return NULL;
+    }
+    family = load_font(path);
+    if (!family) {
+      close(fd);
+      return NULL;
+    }
+    g_hash_table_insert(loaded, g_strdup(name), family);
+  }
+  return g_strdup(family);
+}
+
+cairo_surface_t *terminal_load_backdrop(const char *name) {
   int width, height;
-  if (!g_file_test(path, G_FILE_TEST_IS_REGULAR) ||
-      !gdk_pixbuf_get_file_info(path, &width, &height) || width < 1 || height < 1) {
+  char path[32];
+  int fd = open_named(name, path);
+  if (fd < 0) {
     return NULL;
   }
-  GdkPixbuf *image = gdk_pixbuf_new_from_file_at_scale(path, MIN(width, 4096),
-                                                       MIN(height, 4096), TRUE, NULL);
+  GdkPixbuf *image = NULL;
+  if (gdk_pixbuf_get_file_info(path, &width, &height) && width > 0 && height > 0) {
+    image = gdk_pixbuf_new_from_file_at_scale(path, MIN(width, 4096), MIN(height, 4096),
+                                              TRUE, NULL);
+  }
+  close(fd);
   if (!image) {
     return NULL;
   }
