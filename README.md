@@ -163,6 +163,7 @@ Direct commands use GLib argument parsing and `execvp` without a shell.
 `encoding` names the character set of the session, UTF-8 by default. An
 unknown name returns 0. `setEncoding(pool,id,name)` changes a running session
 and tells the line discipline whether to erase UTF-8 characters or bytes.
+A guest shell also receives the name, as described below.
 `encodable(pool,id,text)` checks a text first, and `paste` returns `false` for
 one that cannot be sent. `open` retains shell `-c` semantics. `hasForegroundJob` detects a direct
 command or another foreground group. `sendSignal` accepts HUP, INT, QUIT,
@@ -175,7 +176,9 @@ Under `TAIJI_ROOT`, `cwd` is an absolute guest path. An empty `cwd` uses
 `TAIJI_DIRECTORY`. The child receives its own `TAIJI_DIRECTORY` and a
 nonblocking `TAIJI_DIRECTORY_FD` Unix datagram socket. The shell sets
 close-on-exec and sends one absolute UTF-8 path per prompt change, without
-a terminator. `directory(pool,id)` reads the latest valid report for this
+a terminator. In the other direction the shell receives the name of the
+character set, such as `KOI8-R`, at launch and after every change.
+`directory(pool,id)` reads the latest valid folder report for this
 PTY. Host directory lookup and `chdir` are disabled for guest sessions.
 
 `measure(font,size)` returns pixel cell dimensions before a PTY opens.

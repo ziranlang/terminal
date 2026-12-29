@@ -1175,11 +1175,6 @@ zx_value terminal_engine_encoding(int id, zx_value name) {
   return zxv_boolean(true);
 }
 
-bool terminal_engine_legacy(int id) {
-  Engine *engine = lookup(id);
-  return engine && engine->charset.set;
-}
-
 static int encode_scalar(Engine *engine, uint32_t code,
                          unsigned char bytes[ZX_CHARSET_OUTPUT]) {
   return engine->charset.set ? zx_charset_encode(&engine->charset, code, bytes)

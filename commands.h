@@ -23,7 +23,7 @@ typedef enum {
   TERMINAL_FOREGROUND,
   TERMINAL_SIGNAL,
   TERMINAL_RELAUNCH,
-  TERMINAL_UTF8_INPUT
+  TERMINAL_ENCODING
 } TerminalSessionOperation;
 
 typedef enum {

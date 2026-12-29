@@ -51,18 +51,28 @@ bool terminal_signal(Terminal *term, int number) {
 }
 
 // The line discipline erases one byte or one UTF-8 character at a time.
-static bool utf8_line_input(int fd, bool enabled) {
+static bool encode_line_input(int fd, const char *encoding) {
   struct termios mode;
   if (tcgetattr(fd, &mode) < 0) {
     return false;
   }
-  mode.c_iflag = enabled ? mode.c_iflag | IUTF8 : mode.c_iflag & ~(tcflag_t)IUTF8;
+  mode.c_iflag = strcmp(encoding, "UTF-8") ? mode.c_iflag & ~(tcflag_t)IUTF8
+                                           : mode.c_iflag | IUTF8;
   return tcsetattr(fd, TCSANOW, &mode) == 0;
 }
 
-bool terminal_utf8_input(Terminal *term, bool enabled) {
-  term->legacy = !enabled;
-  return term->fd < 0 || utf8_line_input(term->fd, enabled);
+// A guest shell converts its own console text, so it needs the name.
+static bool report_encoding(Terminal *term) {
+  size_t length = strlen(term->encoding);
+  return term->directory_fd < 0 || send(term->directory_fd, term->encoding, length,
+                                        MSG_DONTWAIT | MSG_NOSIGNAL) == (ssize_t)length;
+}
+
+bool terminal_encoding(Terminal *term, const char *name) {
+  g_free(term->encoding);
+  term->encoding = g_ascii_strup(name, -1);
+  return term->fd < 0 ||
+         (encode_line_input(term->fd, term->encoding) && report_encoding(term));
 }
 
 // The host process directory is unrelated to the guest namespace. Only the
@@ -126,12 +136,18 @@ bool terminal_spawn(Terminal *term) {
       close(channel[1]);
       return false;
     }
+    // The name waits in the channel before the shell prints its first prompt.
+    term->directory_fd = channel[0];
+    if (!report_encoding(term)) {
+      close_directory(term);
+      close(channel[1]);
+      return false;
+    }
   }
   struct winsize size = {.ws_row = term->rows, .ws_col = term->columns};
   term->child = forkpty(&term->fd, NULL, NULL, &size);
   if (term->guest && term->child != 0) {
     close(channel[1]);
-    term->directory_fd = channel[0];
   }
   if (term->child < 0) {
     close_directory(term);
@@ -140,7 +156,7 @@ bool terminal_spawn(Terminal *term) {
   }
   if (term->child == 0) {
     signal(SIGPIPE, SIG_DFL);
-    (void)utf8_line_input(STDIN_FILENO, !term->legacy);
+    (void)encode_line_input(STDIN_FILENO, term->encoding);
     const char *home = getenv("HOME");
     if (term->guest) {
       char descriptor[32];

@@ -225,7 +225,7 @@ zx_value terminal_launch(zx_value pool, zx_value shell, zx_value cwd, zx_value c
                      history,
                      true_result(property(options, "direct")),
                      true_result(property(options, "login")),
-                     zxv_boolean(terminal_engine_legacy(engine))};
+                     encoding};
   zx_value id = request(TERMINAL_OPEN, args, 8);
   if (!zxv_truth(id)) {
     terminal_engine_close(engine);
@@ -277,8 +277,7 @@ zx_value terminal_set_encoding(zx_value pool, zx_value id, zx_value name) {
       !zxv_truth(terminal_engine_encoding(engine_id(entry), name))) {
     return zxv_boolean(0);
   }
-  zx_value utf8 = zxv_boolean(!terminal_engine_legacy(engine_id(entry)));
-  return true_result(session(host_pool(pool), id, TERMINAL_UTF8_INPUT, &utf8, 1));
+  return true_result(session(host_pool(pool), id, TERMINAL_ENCODING, &name, 1));
 }
 
 zx_value terminal_encodable(zx_value pool, zx_value id, zx_value text) {
