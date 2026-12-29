@@ -556,6 +556,9 @@ static ZxValue transport(ZxRuntime *r, const ZxValue *args, size_t count) {
     zx_set(r, result, zx_number(1), zx_number(term->cell_height));
     zx_set(r, result, zx_number(2), zx_boolean(term->monospace));
     zx_set(r, result, zx_number(3), zx_number(term->font_width));
+    zx_set(r, result, zx_number(4), zx_number(term->font_ascent));
+    zx_set(r, result, zx_number(5), zx_number(term->font_height));
+    zx_set(r, result, zx_number(6), zx_number(term->pad_y));
     return result;
   }
   case TERMINAL_IO_DRAW: {

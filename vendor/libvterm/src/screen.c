@@ -544,6 +544,15 @@ static int setpenattr(VTermAttr attr, VTermValue *val, void *user)
   case VTERM_ATTR_BASELINE:
     screen->pen.attrs.baseline = val->number;
     return 1;
+  case VTERM_ATTR_FAINT:
+    screen->pen.attrs.faint = val->boolean;
+    return 1;
+  case VTERM_ATTR_OVERLINE:
+    screen->pen.attrs.overline = val->boolean;
+    return 1;
+  case VTERM_ATTR_UNDERLINE_COLOR:
+    screen->pen.attrs.underline_color = val->number;
+    return 1;
 
   case VTERM_N_ATTRS:
     return 0;
@@ -788,7 +797,7 @@ static void resize_buffer(VTermScreen *screen, int bufidx, int new_rows, int new
 
         for(int i = 0; i < VTERM_MAX_CHARS_PER_CELL; i++) {
           dst->chars[i] = src->chars[i];
-          if(!src->chars[i])
+          if(i && !src->chars[i])
             break;
         }
 
@@ -803,6 +812,9 @@ static void resize_buffer(VTermScreen *screen, int bufidx, int new_rows, int new
         dst->attrs.font      = src->attrs.font;
         dst->attrs.small     = src->attrs.small;
         dst->attrs.baseline  = src->attrs.baseline;
+        dst->attrs.faint     = src->attrs.faint;
+        dst->attrs.overline  = src->attrs.overline;
+        dst->attrs.underline_color = src->attrs.underline_color;
 
         dst->fg = src->fg;
         dst->bg = src->bg;
@@ -948,6 +960,60 @@ static int sb_clear(void *user) {
   return 0;
 }
 
+static int reset(int hard, void *user)
+{
+  VTermScreen *screen = user;
+
+  if(screen->callbacks && screen->callbacks->reset)
+    return (*screen->callbacks->reset)(hard, screen->cbdata);
+
+  return 0;
+}
+
+/* Blank cells keep the tab that passed over them, unless text follows. */
+static int tab(VTermPos pos, int columns, void *user)
+{
+  VTermScreen *screen = user;
+
+  if(columns < 1 || columns > 15)
+    return 0;
+
+  for(int col = pos.col; col < screen->cols; col++) {
+    const ScreenCell *cell = getcell(screen, pos.row, col);
+    if(cell->chars[0] || cell->chars[1])
+      return 0;
+  }
+
+  getcell(screen, pos.row, pos.col)->chars[1] = columns;
+  return 1;
+}
+
+static int copyrect(VTermPos dest, VTermRect src, void *user)
+{
+  VTermScreen *screen = user;
+  int rows = src.end_row - src.start_row, cols = src.end_col - src.start_col;
+
+  for(int i = 0; i < rows; i++) {
+    int at = dest.row > src.start_row ? rows - 1 - i : i;
+    ScreenCell *to = getcell(screen, dest.row + at, dest.col);
+
+    memmove(to, getcell(screen, src.start_row + at, src.start_col), cols * sizeof(ScreenCell));
+    if(screen->buffer[src.start_row + at].has_wide)
+      screen->buffer[dest.row + at].has_wide = true;
+    // No half of a wide glyph may join a cell outside
+    if(to->chars[0] == (uint32_t)-1)
+      to->chars[0] = 0;
+    if(dest.col + cols < screen->cols && to[cols].chars[0] == (uint32_t)-1)
+      to[cols].chars[0] = 0;
+  }
+
+  damagerect(screen, (VTermRect){
+    .start_row = dest.row, .end_row = dest.row + rows,
+    .start_col = dest.col, .end_col = dest.col + cols,
+  });
+  return 1;
+}
+
 static VTermStateCallbacks state_cbs = {
   .putglyph    = &putglyph,
   .movecursor  = &movecursor,
@@ -959,6 +1025,9 @@ static VTermStateCallbacks state_cbs = {
   .resize      = &resize,
   .setlineinfo = &setlineinfo,
   .sb_clear    = &sb_clear,
+  .reset       = &reset,
+  .tab         = &tab,
+  .copyrect    = &copyrect,
 };
 
 static bool can_batch_lines(const VTermScreen *screen, const VTermState *state)
@@ -1351,6 +1420,12 @@ static int attrs_differ(VTermAttrMask attrs, ScreenCell *a, ScreenCell *b)
   if((attrs & VTERM_ATTR_SMALL_MASK)    && (a->attrs.small != b->attrs.small))
     return 1;
   if((attrs & VTERM_ATTR_BASELINE_MASK)    && (a->attrs.baseline != b->attrs.baseline))
+    return 1;
+  if((attrs & VTERM_ATTR_FAINT_MASK)       && (a->attrs.faint != b->attrs.faint))
+    return 1;
+  if((attrs & VTERM_ATTR_OVERLINE_MASK)    && (a->attrs.overline != b->attrs.overline))
+    return 1;
+  if((attrs & VTERM_ATTR_UNDERLINE_COLOR_MASK) && (a->attrs.underline_color != b->attrs.underline_color))
     return 1;
 
   return 0;

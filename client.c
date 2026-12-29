@@ -1,4 +1,3 @@
-#include "../color/names.h"
 #include "commands.h"
 #include "engine.h"
 #include <stddef.h>
@@ -6,48 +5,21 @@
 
 zx_value terminal_utf8(zx_value text);
 
-// Desktop color names and X-style RGB with 1 to 4 digits per component.
+// A desktop color name, #RGB with 1 to 4 digits per component or rgb:R/G/B.
 zx_value terminal_parse_color(zx_value text) {
   if (!zxv_is_string(text) || !zxv_length(text) || zxv_length(text) > 128) {
     return zxv_number(-1);
   }
   int length = (int)zxv_length(text);
-  if (zxv_char_code(text, 0) != '#') {
-    char name[129];
-    for (int i = 0; i < length; i++) {
-      int ch = (int)zxv_char_code(text, i);
-      if (!ch || ch > 127) {
-        return zxv_number(-1);
-      }
-      name[i] = (char)ch;
+  char name[128];
+  for (int i = 0; i < length; i++) {
+    int ch = (int)zxv_char_code(text, i);
+    if (!ch || ch > 127) {
+      return zxv_number(-1);
     }
-    name[length] = 0;
-    return zxv_number(zx_color_named(name, 1));
+    name[i] = (char)ch;
   }
-  int digits = (length - 1) / 3;
-  if (!digits || digits > 4 || 1 + digits * 3 != length) {
-    return zxv_number(-1);
-  }
-  int maximum = (1 << (4 * digits)) - 1;
-  int result = 0;
-  for (int i = 1; i < length;) {
-    int channel = 0;
-    for (int j = 0; j < digits; j++) {
-      int ch = (int)zxv_char_code(text, i++);
-      if (ch >= 'A' && ch <= 'F') {
-        ch += 'a' - 'A';
-      }
-      if (ch >= '0' && ch <= '9') {
-        channel = channel * 16 + ch - '0';
-      } else if (ch >= 'a' && ch <= 'f') {
-        channel = channel * 16 + ch - 'a' + 10;
-      } else {
-        return zxv_number(-1);
-      }
-    }
-    result = result * 256 + (channel * 255 + maximum / 2) / maximum;
-  }
-  return zxv_number(result);
+  return zxv_number(terminal_engine_color(name, (size_t)length));
 }
 
 static zx_value array(const zx_value *values, size_t count) {
@@ -530,7 +502,16 @@ zx_value terminal_poll(zx_value pool, zx_value id) {
   field(result, "activity", zxv_boolean(total > 0));
   field(result, "bell", zxv_boolean(total && terminal_engine_take_bell(engine)));
   field(result, "clipboard", clipboard);
+  field(result, "resize", terminal_engine_take_size(engine));
   return result;
+}
+
+void terminal_focus(zx_value pool, zx_value id, zx_value focused) {
+  zx_value entry = record(pool, id);
+  if (!zxv_equal(entry, zxv_null())) {
+    terminal_engine_focus(engine_id(entry), zxv_truth(focused));
+    flush(pool, id, entry);
+  }
 }
 
 zx_value terminal_directory(zx_value pool, zx_value id) {
@@ -577,6 +558,11 @@ zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
       engine, property(settings, "wordCharacters"), property(settings, "rewrap"),
       property(settings, "hyperlinks"), property(settings, "detectUrls"));
   zx_value metrics = transport(pool, id, TERMINAL_IO_MEASURE, NULL, 0);
+  terminal_engine_look(engine, (unsigned)zxv_as_number(values[5]),
+                       (unsigned)zxv_as_number(values[7]),
+                       (unsigned)zxv_as_number(values[6]),
+                       (int)zxv_as_number(zxv_get(metrics, zxv_number(0))),
+                       (int)zxv_as_number(zxv_get(metrics, zxv_number(1))));
   field(entry, "cellWidth", zxv_get(metrics, zxv_number(0)));
   field(entry, "cellHeight", zxv_get(metrics, zxv_number(1)));
   zx_value paint = zxv_object();
@@ -589,6 +575,9 @@ zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
   field(paint, "cellWidth", zxv_get(metrics, zxv_number(0)));
   field(paint, "cellHeight", zxv_get(metrics, zxv_number(1)));
   field(paint, "fontWidth", zxv_get(metrics, zxv_number(3)));
+  field(paint, "fontAscent", zxv_get(metrics, zxv_number(4)));
+  field(paint, "fontHeight", zxv_get(metrics, zxv_number(5)));
+  field(paint, "fontTop", zxv_get(metrics, zxv_number(6)));
   zx_value bar = property(settings, "scrollbar");
   bool left = zxv_equal(bar, zxv_string("left"));
   bool visible = !zxv_equal(bar, zxv_string("hidden"));

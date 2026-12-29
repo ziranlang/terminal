@@ -69,7 +69,7 @@ typedef struct {
 enum { STATE_PEN = 1, STATE_BLANKS, STATE_CELL };
 
 static inline bool state_blank(const VTermScreenCell *cell) {
-  return !cell->chars[0] && cell->width == 1;
+  return !cell->chars[0] && !cell->chars[1] && cell->width == 1;
 }
 
 static inline void save_cells(StateStream *stream, const VTermScreenCell *cells,
@@ -170,6 +170,8 @@ static inline void state_cells(StateStream *stream, VTermScreenCell *cells, int 
 /* The parser, modes, pen and cursor, and the cells of both screens. The sizes of
  * both terminals must match. */
 void terminal_state_io(VTermState *state, StateStream *stream);
+/* Whether the wheel sends arrow keys in this full-screen program. */
+bool terminal_state_wheel_keys(const VTermState *state);
 void terminal_screen_io(VTermScreen *screen, StateStream *stream);
 
 #endif

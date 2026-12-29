@@ -335,6 +335,15 @@ static int csi(const char *leader, const long *args, int count, const char *mid,
     send(t, zxv_string(leader ? "\033[>0;276;0c" : "\033[?1;2c"), false);
     return 1;
   }
+  if (!mid && leader && leader[0] == '?' && cmd == 'n') {
+    if (p == 6) {
+      send(
+          t,
+          u_number_suffix(u_pixels("\033[?", s->pos.row + 1, ";"), s->pos.col + 1, "R"),
+          false);
+    }
+    return 1;
+  }
   if (!mid && !leader && cmd == 't') {
     zx_value opts = u_get(t->options, "windowOptions");
     if (p == 22 && zxv_truth(u_get(opts, "pushTitle"))) {
@@ -604,6 +613,9 @@ static void init_parser(XTerm *t) {
   vterm_screen_enable_scroll_batch(t->vt->screen, false);
   t->next = t->vt->parser.callbacks;
   vterm_parser_set_callbacks(t->vt, &intercept, t);
+  // xterm.js has its own answers to color and window requests.
+  vterm_state_set_unrecognised_fallbacks(t->state, NULL, NULL);
+  vterm_parser_set_emit_nul(t->vt, false);
   t->handlers = zxv_array();
   zx_value parser = zxv_object();
   const char *names[] = {"registerCsiHandler", "registerDcsHandler",

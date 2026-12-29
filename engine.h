@@ -2,6 +2,7 @@
 #define ZIRAN_TERMINAL_ENGINE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <ziran_value.h>
 
 int terminal_engine_create(int rows, int columns, int history);
@@ -44,6 +45,12 @@ zx_value terminal_engine_mouse(int id, int row, int column, int mode, int button
                                int modifiers);
 zx_value terminal_engine_colors(int id, unsigned foreground, unsigned background,
                                 zx_value ambiguous);
+void terminal_engine_look(int id, unsigned cursor, unsigned selection,
+                          unsigned selected_text, int cell_width, int cell_height);
+// The RGB value of a color name, #RGB or rgb:R/G/B, or -1.
+int terminal_engine_color(const char *text, size_t length);
+void terminal_engine_focus(int id, bool focused);
+zx_value terminal_engine_take_size(int id);
 
 zx_value terminal_engine_link(int id, int row, int column);
 bool terminal_engine_dirty(int id);

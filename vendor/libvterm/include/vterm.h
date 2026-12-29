@@ -249,6 +249,9 @@ typedef enum {
   VTERM_ATTR_BACKGROUND, // color:  40-49 100-107
   VTERM_ATTR_SMALL,      // bool:   73, 74, 75
   VTERM_ATTR_BASELINE,   // number: 73, 74, 75
+  VTERM_ATTR_FAINT,      // bool:   2, 22
+  VTERM_ATTR_OVERLINE,   // bool:   53, 55
+  VTERM_ATTR_UNDERLINE_COLOR, // number: 58, 59 (vterm_underline_color)
 
   VTERM_N_ATTRS
 } VTermAttr;
@@ -269,7 +272,8 @@ typedef enum {
 } VTermProp;
 
 enum {
-  VTERM_PROP_CURSORSHAPE_BLOCK = 1,
+  VTERM_PROP_CURSORSHAPE_DEFAULT = 0, // The user's choice
+  VTERM_PROP_CURSORSHAPE_BLOCK,
   VTERM_PROP_CURSORSHAPE_UNDERLINE,
   VTERM_PROP_CURSORSHAPE_BAR_LEFT,
 
@@ -442,6 +446,9 @@ typedef struct {
   int (*resize)(int rows, int cols, VTermStateFields *fields, void *user);
   int (*setlineinfo)(int row, const VTermLineInfo *newinfo, const VTermLineInfo *oldinfo, void *user);
   int (*sb_clear)(void *user);
+  int (*reset)(int hard, void *user);
+  int (*tab)(VTermPos pos, int columns, void *user);
+  int (*copyrect)(VTermPos dest, VTermRect src, void *user);
 } VTermStateCallbacks;
 
 typedef struct {
@@ -511,12 +518,15 @@ void vterm_state_send_selection(VTermState *state, VTermSelectionMask mask, VTer
 
 typedef struct {
     unsigned int bold      : 1;
-    unsigned int underline : 2;
+    unsigned int underline : 3;
     unsigned int italic    : 1;
     unsigned int blink     : 1;
     unsigned int reverse   : 1;
     unsigned int conceal   : 1;
     unsigned int strike    : 1;
+    unsigned int faint     : 1;
+    unsigned int overline  : 1;
+    unsigned int underline_color : 10; /* vterm_underline_color, 0 follows the text */
     unsigned int font      : 4; /* 0 to 9 */
     unsigned int dwl       : 1; /* On a DECDWL or DECDHL line */
     unsigned int dhl       : 2; /* On a DECDHL line (1=top 2=bottom) */
@@ -530,7 +540,22 @@ enum {
   VTERM_UNDERLINE_SINGLE,
   VTERM_UNDERLINE_DOUBLE,
   VTERM_UNDERLINE_CURLY,
+  VTERM_UNDERLINE_DOTTED,
+  VTERM_UNDERLINE_DASHED,
 };
+
+/* Ten levels per channel keep the cell at its size. */
+static inline int vterm_underline_color(const VTermColor *rgb)
+{
+  return 1 + (rgb->rgb.red * 9 + 127) / 255 * 100 +
+         (rgb->rgb.green * 9 + 127) / 255 * 10 + (rgb->rgb.blue * 9 + 127) / 255;
+}
+
+static inline void vterm_underline_rgb(int color, VTermColor *rgb)
+{
+  color--;
+  vterm_color_rgb(rgb, color / 100 * 85 / 3, color / 10 % 10 * 85 / 3, color % 10 * 85 / 3);
+}
 
 enum {
   VTERM_BASELINE_NORMAL,
@@ -538,6 +563,8 @@ enum {
   VTERM_BASELINE_LOWER,
 };
 
+/* The first of the blank cells that a tab passed over has chars[0] == 0 and
+ * the number of these cells in chars[1]. */
 typedef struct {
   uint32_t chars[VTERM_MAX_CHARS_PER_CELL];
   char     width;
@@ -556,6 +583,7 @@ typedef struct {
   int (*sb_pushline)(int cols, const VTermScreenCell *cells, void *user);
   int (*sb_popline)(int cols, VTermScreenCell *cells, void *user);
   int (*sb_clear)(void* user);
+  int (*reset)(int hard, void *user);
 } VTermScreenCallbacks;
 
 VTermScreen *vterm_obtain_screen(VTerm *vt);
@@ -615,8 +643,11 @@ typedef enum {
   VTERM_ATTR_CONCEAL_MASK    = 1 << 9,
   VTERM_ATTR_SMALL_MASK      = 1 << 10,
   VTERM_ATTR_BASELINE_MASK   = 1 << 11,
+  VTERM_ATTR_FAINT_MASK      = 1 << 12,
+  VTERM_ATTR_OVERLINE_MASK   = 1 << 13,
+  VTERM_ATTR_UNDERLINE_COLOR_MASK = 1 << 14,
 
-  VTERM_ALL_ATTRS_MASK = (1 << 12) - 1
+  VTERM_ALL_ATTRS_MASK = (1 << 15) - 1
 } VTermAttrMask;
 
 int vterm_screen_get_attrs_extent(const VTermScreen *screen, VTermRect *extent, VTermPos pos, VTermAttrMask attrs);

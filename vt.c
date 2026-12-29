@@ -15,6 +15,18 @@
 #define ENGINE_LIMIT 64
 #define COLUMN_LIMIT 1024
 #define OUTPUT_LIMIT (8 * 1024 * 1024)
+#define REQUEST_LIMIT 8192
+#define TITLE_LIMIT 10
+
+// Colors besides the 256 of the palette.
+enum {
+  COLOR_FOREGROUND = 256,
+  COLOR_BACKGROUND,
+  COLOR_CURSOR,
+  COLOR_SELECTION,
+  COLOR_SELECTED_TEXT,
+  COLOR_COUNT
+};
 
 // A stream of short, unwrapped lines shares one pair of cell templates.
 // Materialize individual cells only when history becomes visible or is read.
@@ -47,7 +59,15 @@ typedef struct {
   bool alternate, cursor_visible, cursor_blink, failed, bell;
   bool ignore_hyperlinks, ignore_urls;
   int track_side;
-  VTermColor default_palette[16];
+  uint32_t default_palette[16];
+  // One more than each RGB, so zero means none. The program's come first.
+  uint32_t profile_colors[COLOR_COUNT], program_colors[COLOR_COUNT];
+  char request[REQUEST_LIMIT];
+  size_t request_length;
+  int focus; // 1 or -1 once the client has told it.
+  int cell_width, cell_height;
+  // A size that the program asked for, or -1 to keep that side.
+  int wanted_rows, wanted_columns;
   int cursor_shape, mouse_mode, pushed_rows, trimmed;
   // A separate row cache lets full-screen scroll updates use one bulk copy.
   VTermLineInfo *lines;
@@ -64,6 +84,8 @@ typedef struct {
   VTermRect row_change;
   char title[512];
   size_t title_length;
+  char *titles[TITLE_LIMIT];
+  int title_count;
   char *links[128];
   int link_count;
   unsigned char *output;
@@ -244,6 +266,8 @@ static int move_cursor(VTermPos cursor, VTermPos previous, int visible, void *us
   return 1;
 }
 
+static void output(const char *bytes, size_t length, void *user);
+
 static int property(VTermProp prop, VTermValue *value, void *user) {
   Engine *engine = user;
   switch (prop) {
@@ -264,6 +288,11 @@ static int property(VTermProp prop, VTermValue *value, void *user) {
     break;
   case VTERM_PROP_MOUSE:
     engine->mouse_mode = value->number;
+    break;
+  case VTERM_PROP_FOCUSREPORT:
+    if (value->boolean && engine->focus) {
+      output(engine->focus > 0 ? "\033[I" : "\033[O", 3, engine);
+    }
     break;
   case VTERM_PROP_TITLE: {
     VTermStringFragment part = value->string;
@@ -529,7 +558,10 @@ bool terminal_engine_take_bell(int id) {
   return true;
 }
 
+#include "requests.h"
+
 static const VTermScreenCallbacks callbacks = {.bell = ring_bell,
+                                               .reset = forget_requests,
                                                .damage = damage,
                                                .moverect = move_rect,
                                                .movecursor = move_cursor,
@@ -581,11 +613,12 @@ int terminal_engine_create(int rows, int columns, int history) {
   vterm_screen_enable_reflow(engine->screen, true);
   vterm_screen_enable_scroll_batch(engine->screen, true);
   vterm_screen_set_damage_merge(engine->screen, VTERM_DAMAGE_ROW);
-  vterm_screen_reset(engine->screen, 1);
-  engine->cursor_shape = 0;
+  vterm_state_set_unrecognised_fallbacks(engine->state, &requests, engine);
+  vterm_parser_set_emit_nul(engine->vt, true);
   for (int i = 0; i < 16; i++) {
-    vterm_state_get_palette_color(engine->state, i, &engine->default_palette[i]);
+    engine->default_palette[i] = shown_color(engine, i) + 1;
   }
+  vterm_screen_reset(engine->screen, 1);
   engine->id = ++next_id;
   engines[slot] = engine;
   return engine->id;
@@ -608,12 +641,15 @@ void terminal_engine_close(int id) {
     for (int link = 0; link < engine->link_count; link++) {
       free(engine->links[link]);
     }
+    while (engine->title_count) {
+      free(engine->titles[--engine->title_count]);
+    }
     free(engine);
     return;
   }
 }
 
-enum { STATE_FORMAT = 1, ROW_CELLS = 0, ROW_TEXT, ROW_PEN };
+enum { STATE_FORMAT = 2, ROW_CELLS = 0, ROW_TEXT, ROW_PEN };
 
 static void state_text(StateStream *stream, char **text, size_t *length, size_t limit) {
   STATE_IO(stream, *length);
@@ -723,6 +759,22 @@ static void engine_io(Engine *engine, StateStream *stream) {
   STATE_IO(stream, engine->caret);
   STATE_IO(stream, engine->title);
   STATE_IO(stream, engine->title_length);
+  int titles = engine->title_count;
+  STATE_IO(stream, titles);
+  for (int i = 0; i < titles && i < TITLE_LIMIT && !stream->failed; i++) {
+    size_t length = stream->load ? 0 : strlen(engine->titles[i]);
+    state_text(stream, &engine->titles[i], &length, sizeof engine->title - 1);
+    if (stream->load && !stream->failed && !length) {
+      engine->titles[i] = calloc(1, 1);
+      stream->failed = !engine->titles[i];
+    }
+    engine->title_count = stream->failed ? i : i + 1;
+  }
+  STATE_IO(stream, engine->program_colors);
+  STATE_IO(stream, engine->request_length);
+  if (engine->request_length <= REQUEST_LIMIT) {
+    state_io(stream, engine->request, engine->request_length);
+  }
   int links = engine->link_count;
   STATE_IO(stream, links);
   for (int i = 0; i < links && i < 128 && !stream->failed; i++) {
@@ -747,8 +799,9 @@ static void engine_io(Engine *engine, StateStream *stream) {
   STATE_IO(stream, engine->charset.count);
   if (stream->load) {
     engine->output_capacity = engine->output_length;
-    stream->failed |= links < 0 || links > 128 || engine->offset < 0 ||
-                      engine->offset > engine->history_count ||
+    stream->failed |= links < 0 || links > 128 || titles < 0 || titles > TITLE_LIMIT ||
+                      engine->request_length > REQUEST_LIMIT + 1 ||
+                      engine->offset < 0 || engine->offset > engine->history_count ||
                       engine->title_length >= sizeof engine->title ||
                       (unsigned)engine->charset.count > sizeof engine->charset.held;
   }
@@ -888,7 +941,7 @@ zx_value terminal_engine_reset(int id, zx_value clear) {
     engine->link_count = 0;
   }
   vterm_state_get_cursorpos(engine->state, &engine->cursor);
-  engine->mouse_mode = engine->cursor_shape = engine->offset = 0;
+  engine->offset = 0;
   engine->dragging_thumb = engine->selected = engine->selecting = false;
   engine->clipboard_query = 0;
   memset(engine->versions, 0, sizeof engine->versions);
@@ -902,7 +955,7 @@ bool terminal_engine_palette(int id, zx_value palette) {
       (zxv_length(palette) && zxv_length(palette) != 16)) {
     return false;
   }
-  VTermColor colors[16];
+  uint32_t colors[16];
   memcpy(colors, engine->default_palette, sizeof colors);
   for (int i = 0; i < zxv_length(palette); i++) {
     zx_value entry = zxv_get(palette, zxv_number(i));
@@ -911,14 +964,10 @@ bool terminal_engine_palette(int id, zx_value palette) {
         (int)value != value) {
       return false;
     }
-    int color = (int)value;
-    vterm_color_rgb(&colors[i], color >> 16, color >> 8, color);
+    colors[i] = (uint32_t)value + 1;
   }
-  for (int i = 0; i < 16; i++) {
-    vterm_state_set_palette_color(engine->state, i, &colors[i]);
-  }
-  memset(engine->versions, 0, sizeof engine->versions);
-  all_dirty(engine);
+  memcpy(engine->profile_colors, colors, sizeof colors);
+  show_colors(engine);
   return true;
 }
 
@@ -1185,13 +1234,28 @@ static uint32_t resolve_rgb(Engine *engine, const VTermColor *color, int known_i
     if (color->indexed.idx == known_index) {
       return known_rgb;
     }
+    if (color->indexed.idx >= 16 && engine->program_colors[color->indexed.idx]) {
+      return engine->program_colors[color->indexed.idx] - 1;
+    }
     VTermColor resolved = *color;
     vterm_screen_convert_color_to_rgb(engine->screen, &resolved);
     return (uint32_t)resolved.rgb.red << 16 | (uint32_t)resolved.rgb.green << 8 |
            resolved.rgb.blue;
   }
+  // A line in the history follows the colors of today.
+  if (VTERM_COLOR_IS_DEFAULT_FG(color)) {
+    return shown_color(engine, COLOR_FOREGROUND);
+  }
+  if (VTERM_COLOR_IS_DEFAULT_BG(color)) {
+    return shown_color(engine, COLOR_BACKGROUND);
+  }
   return (uint32_t)color->rgb.red << 16 | (uint32_t)color->rgb.green << 8 |
          color->rgb.blue;
+}
+
+static uint32_t faint_color(uint32_t color) {
+  return (color >> 16) * 2 / 3 << 16 | (color >> 8 & 255) * 2 / 3 << 8 |
+         (color & 255) * 2 / 3;
 }
 
 static uint32_t rgb(Engine *engine, const VTermColor *color) {
@@ -1210,9 +1274,10 @@ static zx_value cell_value(Engine *engine, const VTermScreenCell *cell) {
   field(result, "background", zxv_number(rgb(engine, &cell->bg)));
   field(result, "defaultBackground", zxv_boolean(VTERM_COLOR_IS_DEFAULT_BG(&cell->bg)));
   const VTermScreenCellAttrs *a = &cell->attrs;
-  unsigned attrs = a->bold | a->underline << 1 | a->italic << 3 | a->blink << 4 |
+  unsigned attrs = a->bold | (a->underline & 3) << 1 | a->italic << 3 | a->blink << 4 |
                    a->reverse << 5 | a->conceal << 6 | a->strike << 7 | a->font << 8 |
-                   a->dwl << 12 | a->dhl << 13 | a->small << 15 | a->baseline << 16;
+                   a->dwl << 12 | a->dhl << 13 | a->small << 15 | a->baseline << 16 |
+                   a->faint << 18 | a->overline << 19 | (a->underline >> 2) << 20;
   field(result, "attributes", zxv_number(attrs));
   field(result, "hyperlink",
         cell->hyperlink && cell->hyperlink <= (uint32_t)engine->link_count
@@ -1637,6 +1702,19 @@ static zx_value cell_text(const VTermScreenCell *cell) {
   return text;
 }
 
+// The columns of a tab that starts here, unless a program wrote over some of them.
+static int tab_columns(Engine *engine, Point point, const VTermScreenCell *cell) {
+  int count = cell->chars[0] ? 0 : (int)cell->chars[1];
+  VTermScreenCell next;
+  for (int i = 1; i < count; i++) {
+    get_cell(engine, (Point){point.row, point.column + i}, &next);
+    if (next.chars[0] || next.chars[1]) {
+      return 0;
+    }
+  }
+  return count;
+}
+
 static int word_class(Engine *engine, Point point, bool marks) {
   VTermScreenCell cell;
   get_cell(engine, point, &cell);
@@ -1810,7 +1888,7 @@ static zx_value ascii_history(const Engine *engine, int row) {
   for (int i = 0; i < line->columns; i++) {
     const VTermScreenCell *cell = &line->cells[i];
     uint32_t c = cell->chars[0];
-    if (c > 127 || cell->chars[1]) {
+    if (c > 127 || cell->chars[1]) { // Also a tab.
       return zxv_null();
     }
     text = zxv_concat(text, zxv_char(c ? c : ' '));
@@ -1840,7 +1918,8 @@ static zx_value html_line(Engine *engine, int row, int begin, int end, bool wrap
   VTermScreenCell cell;
   while (!wrapped && end > begin) {
     get_cell(engine, (Point){row, end - 1}, &cell);
-    if (cell.chars[0] && (cell.chars[0] != ' ' || cell.chars[1])) {
+    if (cell.chars[0] ? cell.chars[0] != ' ' || cell.chars[1]
+                      : tab_columns(engine, (Point){row, end - 1}, &cell)) {
       break;
     }
     end--;
@@ -1859,7 +1938,10 @@ static zx_value html_line(Engine *engine, int row, int begin, int end, bool wrap
     if (a.conceal) {
       ink = paper;
     }
-    uint32_t attrs = a.bold | a.italic << 1 | a.underline << 2 | a.strike << 4;
+    if (a.faint) {
+      ink = faint_color(ink);
+    }
+    uint32_t attrs = a.bold | a.italic << 1 | a.underline << 2 | a.strike << 5;
     if (!count || ink != fg || paper != bg || style != attrs) {
       fg = ink;
       bg = paper;
@@ -1887,7 +1969,9 @@ static zx_value html_line(Engine *engine, int row, int begin, int end, bool wrap
       }
       zxv_set(parts, zxv_number(count++), zxv_concat(tag, zxv_string("\">")));
     }
-    zx_value escaped = cell.chars[0] ? zxv_string("") : zxv_string(" ");
+    int tab = tab_columns(engine, (Point){row, column}, &cell);
+    zx_value escaped = zxv_string(cell.chars[0] ? "" : tab ? "\t" : " ");
+    column += tab ? tab - 1 : 0;
     for (int at = 0; at < VTERM_MAX_CHARS_PER_CELL && cell.chars[at]; at++) {
       uint32_t ch = cell.chars[at];
       escaped = zxv_concat(escaped, ch == '<'   ? zxv_string("&lt;")
@@ -1933,7 +2017,9 @@ static zx_value selection_text(int id, bool html) {
       for (int column = begin; column < end; column++) {
         VTermScreenCell cell;
         get_cell(engine, (Point){row, column}, &cell);
-        line = zxv_concat(line, cell_text(&cell));
+        int tab = tab_columns(engine, (Point){row, column}, &cell);
+        line = zxv_concat(line, tab ? zxv_string("\t") : cell_text(&cell));
+        column += tab ? tab - 1 : 0;
       }
     }
     if (!wrapped) {
@@ -2184,7 +2270,14 @@ zx_value terminal_engine_mouse(int id, int row, int column, int mode, int button
   }
   if (!engine->mouse_mode || engine->offset || (modifiers & VTERM_MOD_SHIFT) ||
       (mode >= 3 && mode != 5)) {
-    return zxv_boolean(false);
+    // A full-screen program has no history. Its lines move with the arrow keys.
+    if (mode != 5 || !terminal_state_wheel_keys(engine->state)) {
+      return zxv_boolean(false);
+    }
+    for (int i = 0; i < (engine->rows + 9) / 10; i++) {
+      vterm_keyboard_key(engine->vt, button == 4 ? VTERM_KEY_UP : VTERM_KEY_DOWN, 0);
+    }
+    return zxv_boolean(true);
   }
   vterm_mouse_move(engine->vt, row, column, modifiers);
   if (mode != 1 && button) {
@@ -2199,14 +2292,52 @@ zx_value terminal_engine_colors(int id, unsigned foreground, unsigned background
   if (!engine || foreground > 0xffffff || background > 0xffffff) {
     return zxv_boolean(false);
   }
-  VTermColor fg, bg;
-  vterm_color_rgb(&fg, foreground >> 16, foreground >> 8, foreground);
-  vterm_color_rgb(&bg, background >> 16, background >> 8, background);
-  vterm_screen_set_default_colors(engine->screen, &fg, &bg);
-  memset(engine->versions, 0, sizeof engine->versions);
+  engine->profile_colors[COLOR_FOREGROUND] = foreground + 1;
+  engine->profile_colors[COLOR_BACKGROUND] = background + 1;
   vterm_state_set_ambiguous_width(engine->state, zxv_truth(ambiguous));
-  all_dirty(engine);
+  show_colors(engine);
   return zxv_boolean(true);
+}
+
+// What a program can ask for besides the text colors.
+void terminal_engine_look(int id, unsigned cursor, unsigned selection,
+                          unsigned selected_text, int cell_width, int cell_height) {
+  Engine *engine = lookup(id);
+  if (engine) {
+    engine->profile_colors[COLOR_CURSOR] = cursor + 1;
+    engine->profile_colors[COLOR_SELECTION] = selection + 1;
+    engine->profile_colors[COLOR_SELECTED_TEXT] = selected_text + 1;
+    engine->cell_width = cell_width;
+    engine->cell_height = cell_height;
+  }
+}
+
+void terminal_engine_focus(int id, bool focused) {
+  Engine *engine = lookup(id);
+  if (engine && engine->focus != (focused ? 1 : -1)) {
+    engine->focus = focused ? 1 : -1;
+    if (focused) {
+      vterm_state_focus_in(engine->state);
+    } else {
+      vterm_state_focus_out(engine->state);
+    }
+  }
+}
+
+// The rows and columns that a program asked for, or null.
+zx_value terminal_engine_take_size(int id) {
+  Engine *engine = lookup(id);
+  if (!engine || (!engine->wanted_rows && !engine->wanted_columns)) {
+    return zxv_null();
+  }
+  zx_value size = zxv_object();
+  field(size, "rows",
+        zxv_number(engine->wanted_rows > 0 ? engine->wanted_rows : engine->rows));
+  field(size, "columns",
+        zxv_number(engine->wanted_columns > 0 ? engine->wanted_columns
+                                              : engine->columns));
+  engine->wanted_rows = engine->wanted_columns = 0;
+  return size;
 }
 
 static bool link_token_cell(Engine *engine, Point point, VTermScreenCell *cell) {

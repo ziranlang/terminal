@@ -20,8 +20,11 @@ void terminal_measure(Terminal *term) {
   int width =
       MAX(1, PANGO_PIXELS(pango_font_metrics_get_approximate_digit_width(metrics)));
   // Each part is a whole number of pixels, so every baseline is sharp.
-  int height = MAX(1, PANGO_PIXELS_CEIL(pango_font_metrics_get_ascent(metrics)) +
-                          PANGO_PIXELS_CEIL(pango_font_metrics_get_descent(metrics)));
+  int ascent = PANGO_PIXELS_CEIL(pango_font_metrics_get_ascent(metrics));
+  int height =
+      MAX(1, ascent + PANGO_PIXELS_CEIL(pango_font_metrics_get_descent(metrics)));
+  term->font_ascent = ascent;
+  term->font_height = height;
   term->font_width = width;
   term->cell_width = width * term->width_scale / 100;
   term->cell_height = height * term->height_scale / 100;
@@ -158,21 +161,22 @@ cairo_surface_t *terminal_load_backdrop(const char *name) {
   return surface;
 }
 
-static void paint_backdrop(cairo_t *cr, Terminal *term, const Backdrop *backdrop) {
+static void paint_backdrop(cairo_t *cr, Terminal *term, const Backdrop *backdrop,
+                           unsigned color) {
   if (backdrop->style == TRANSPARENT) {
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-    zr_surface_color(cr, term->background, backdrop->opacity / 100.0);
+    zr_surface_color(cr, color, backdrop->opacity / 100.0);
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     return;
   }
   if (backdrop->opacity == 100) {
-    zr_surface_rect(cr, term->background, 1, 0, 0, term->width, term->height);
+    zr_surface_rect(cr, color, 1, 0, 0, term->width, term->height);
     return;
   }
   // An image that leaves a border shows the terminal's own color there.
-  zr_surface_rect(cr, backdrop->image ? term->background : 0x101010, 1, 0, 0,
-                  term->width, term->height);
+  zr_surface_rect(cr, backdrop->image ? color : 0x101010, 1, 0, 0, term->width,
+                  term->height);
   if (backdrop->image) {
     int width = cairo_image_surface_get_width(backdrop->image);
     int height = cairo_image_surface_get_height(backdrop->image);
@@ -199,7 +203,7 @@ static void paint_backdrop(cairo_t *cr, Terminal *term, const Backdrop *backdrop
     cairo_paint(cr);
     cairo_restore(cr);
   }
-  zr_surface_color(cr, term->background, 1);
+  zr_surface_color(cr, color, 1);
   cairo_paint_with_alpha(cr, backdrop->opacity / 100.0);
 }
 
@@ -248,7 +252,7 @@ bool terminal_draw(Terminal *term, const Backdrop *backdrop, ZxRuntime *runtime,
         command_integer(args, count, 0, TERMINAL_PAINT_BACKGROUND, TERMINAL_PAINT_TEXT);
     size_t expected = operation == TERMINAL_PAINT_TEXT   ? 9
                       : operation == TERMINAL_PAINT_RECT ? 7
-                                                         : 5;
+                                                         : 6;
     if (count != expected) {
       zx_error("invalid terminal drawing command length");
     }
@@ -260,7 +264,8 @@ bool terminal_draw(Terminal *term, const Backdrop *backdrop, ZxRuntime *runtime,
     cairo_rectangle(draw, x, y, w, h);
     cairo_clip(draw);
     if (operation == TERMINAL_PAINT_BACKGROUND) {
-      paint_backdrop(draw, term, backdrop);
+      unsigned own = command_integer(args, count, 5, 0, 0x1000000);
+      paint_backdrop(draw, term, backdrop, own ? own - 1 : term->background);
     } else {
       unsigned color = command_integer(args, count, 5, 0, 0xffffff);
       if (operation == TERMINAL_PAINT_RECT) {

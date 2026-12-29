@@ -41,6 +41,7 @@ export interface SessionState {
   clipboard: string | null;
   activity: boolean;
   bell: boolean;
+  resize: { rows: number; columns: number } | null;
 }
 
 export type WindowPort = { readonly __terminalWindow: true };
@@ -135,6 +136,8 @@ export declare function profile(
 ): boolean;
 
 export declare function directory(arg0: SessionPool, arg1: number): string;
+
+export declare function focus(arg0: SessionPool, arg1: number, arg2: boolean): void;
 
 export declare function poll(arg0: SessionPool, arg1: number): SessionState | null;
 

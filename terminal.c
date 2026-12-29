@@ -6,7 +6,8 @@ static void zx_module_init(void) {
       "export type SessionPool = { readonly __terminalPool: true; };\n"
       "export type Backdrop = { readonly __terminalBackdrop: true; };\n"
       "export interface SessionState { title: string; status: number; "
-      "clipboard: string | null; activity: boolean; bell: boolean; }\n"
+      "clipboard: string | null; activity: boolean; bell: boolean; "
+      "resize: { rows: number; columns: number } | null; }\n"
       "export interface Profile { font: string; size: number; history: number; "
       "foreground: number; background: number; cursor: number; "
       "selectionForeground: number; selectionBackground: number; cursorShape: "
@@ -63,6 +64,9 @@ static void zx_module_init(void) {
       "export declare const close: (pool: SessionPool, id: number) => void;\n"
       "export declare const poll: (pool: SessionPool, id: number) => "
       "SessionState | null;\n"
+      "export declare const focus: (pool: SessionPool, id: number, focused: boolean) "
+      "=> "
+      "void;\n"
       "export declare const directory: (pool: SessionPool, id: number) => "
       "string;\n"
       "export declare const profile: (pool: SessionPool, id: number, settings: "
@@ -119,6 +123,7 @@ static void zx_module_init(void) {
   zxv_export("measure", zxv_import("./client.c", "terminal_measure_font"));
   zxv_export("close", zxv_import("./client.c", "terminal_close_session"));
   zxv_export("poll", zxv_import("./client.c", "terminal_poll"));
+  zxv_export("focus", zxv_import("./client.c", "terminal_focus"));
   zxv_export("directory", zxv_import("./client.c", "terminal_directory"));
   zxv_export("profile", zxv_import("./client.c", "terminal_profile"));
   zxv_export("frame", zxv_import("./client.c", "terminal_frame"));

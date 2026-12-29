@@ -18,6 +18,9 @@ export interface PaintOptions {
   cursorForeground?: number;
   textVisible?: boolean;
   fontWidth?: number;
+  fontHeight?: number;
+  fontAscent?: number;
+  fontTop?: number;
 }
 
 export type PaintCommand = (number | boolean | string)[];

@@ -44,7 +44,7 @@ typedef enum {
   TERMINAL_IO_CLIPBOARD
 } TerminalTransportOperation;
 
-#define TERMINAL_TRANSPORT_VERSION 4
+#define TERMINAL_TRANSPORT_VERSION 5
 #define TERMINAL_TRANSFER_LIMIT 65536
 
 /* A bounded frame crosses the provider once. Each command starts with its

@@ -33,12 +33,12 @@ static const VTermRGB ansi_colors[] = {
 };
 
 static int ramp6[] = {
-  0x00, 0x33, 0x66, 0x99, 0xCC, 0xFF,
+  0x00, 0x5F, 0x87, 0xAF, 0xD7, 0xFF,
 };
 
 static int ramp24[] = {
-  0x00, 0x0B, 0x16, 0x21, 0x2C, 0x37, 0x42, 0x4D, 0x58, 0x63, 0x6E, 0x79,
-  0x85, 0x90, 0x9B, 0xA6, 0xB1, 0xBC, 0xC7, 0xD2, 0xDD, 0xE8, 0xF3, 0xFF,
+  0x08, 0x12, 0x1C, 0x26, 0x30, 0x3A, 0x44, 0x4E, 0x58, 0x62, 0x6C, 0x76,
+  0x80, 0x8A, 0x94, 0x9E, 0xA8, 0xB2, 0xBC, 0xC6, 0xD0, 0xDA, 0xE4, 0xEE,
 };
 
 static void lookup_default_colour_ansi(long idx, VTermColor *col)
@@ -91,13 +91,20 @@ static bool lookup_colour_palette(const VTermState *state, long index, VTermColo
 static int lookup_colour(const VTermState *state, int palette, const long args[], int argcount, VTermColor *col)
 {
   switch(palette) {
-  case 2: // RGB mode - 3 args contain colour values directly
-    if(argcount < 3)
+  case 2: { // RGB mode - 3 args contain colour values directly
+    // The colon form has a colour space first, often empty: 38:2::r:g:b
+    int linked = 0;
+    while(linked < argcount && CSI_ARG_HAS_MORE(args[linked]))
+      linked++;
+    int skip = linked >= 3;
+    if(argcount < 3 + skip)
       return argcount;
 
-    vterm_color_rgb(col, CSI_ARG(args[0]), CSI_ARG(args[1]), CSI_ARG(args[2]));
+    args += skip;
+    vterm_color_rgb(col, CSI_ARG_OR(args[0], 0), CSI_ARG_OR(args[1], 0), CSI_ARG_OR(args[2], 0));
 
-    return 3;
+    return 3 + skip;
+  }
 
   case 5: // XTerm 256-colour mode
     if (!argcount || CSI_ARG_IS_MISSING(args[0])) {
@@ -179,6 +186,9 @@ INTERNAL void vterm_state_resetpen(VTermState *state)
   state->pen.font = 0;      setpenattr_int (state, VTERM_ATTR_FONT, 0);
   state->pen.small = 0;     setpenattr_bool(state, VTERM_ATTR_SMALL, 0);
   state->pen.baseline = 0;  setpenattr_int (state, VTERM_ATTR_BASELINE, 0);
+  state->pen.faint = 0;     setpenattr_bool(state, VTERM_ATTR_FAINT, 0);
+  state->pen.overline = 0;  setpenattr_bool(state, VTERM_ATTR_OVERLINE, 0);
+  state->pen.underline_color = 0; setpenattr_int(state, VTERM_ATTR_UNDERLINE_COLOR, 0);
 
   state->pen.fg = state->default_fg;  setpenattr_col(state, VTERM_ATTR_FOREGROUND, state->default_fg);
   state->pen.bg = state->default_bg;  setpenattr_col(state, VTERM_ATTR_BACKGROUND, state->default_bg);
@@ -202,6 +212,9 @@ INTERNAL void vterm_state_savepen(VTermState *state, int save)
     setpenattr_int (state, VTERM_ATTR_FONT,      state->pen.font);
     setpenattr_bool(state, VTERM_ATTR_SMALL,     state->pen.small);
     setpenattr_int (state, VTERM_ATTR_BASELINE,  state->pen.baseline);
+    setpenattr_bool(state, VTERM_ATTR_FAINT,     state->pen.faint);
+    setpenattr_bool(state, VTERM_ATTR_OVERLINE,  state->pen.overline);
+    setpenattr_int (state, VTERM_ATTR_UNDERLINE_COLOR, state->pen.underline_color);
 
     setpenattr_col( state, VTERM_ATTR_FOREGROUND, state->pen.fg);
     setpenattr_col( state, VTERM_ATTR_BACKGROUND, state->pen.bg);
@@ -323,6 +336,12 @@ INTERNAL void vterm_state_setpen(VTermState *state, const long args[], int argco
           case 3:
             state->pen.underline = VTERM_UNDERLINE_CURLY;
             break;
+          case 4:
+            state->pen.underline = VTERM_UNDERLINE_DOTTED;
+            break;
+          case 5:
+            state->pen.underline = VTERM_UNDERLINE_DASHED;
+            break;
         }
       }
       setpenattr_int(state, VTERM_ATTR_UNDERLINE, state->pen.underline);
@@ -359,9 +378,11 @@ INTERNAL void vterm_state_setpen(VTermState *state, const long args[], int argco
       setpenattr_int(state, VTERM_ATTR_UNDERLINE, state->pen.underline);
       break;
 
-    case 22: // Bold off
+    case 22: // Bold and faint off
       state->pen.bold = 0;
       setpenattr_bool(state, VTERM_ATTR_BOLD, 0);
+      state->pen.faint = 0;
+      setpenattr_bool(state, VTERM_ATTR_FAINT, 0);
       break;
 
     case 23: // Italic and Gothic (currently unsupported) off
@@ -432,6 +453,34 @@ INTERNAL void vterm_state_setpen(VTermState *state, const long args[], int argco
       setpenattr_col(state, VTERM_ATTR_BACKGROUND, state->pen.bg);
       break;
 
+    case 2: // Faint
+      state->pen.faint = 1;
+      setpenattr_bool(state, VTERM_ATTR_FAINT, 1);
+      break;
+
+    case 53: // Overline
+    case 55: // Overline off
+      state->pen.overline = (arg == 53);
+      setpenattr_bool(state, VTERM_ATTR_OVERLINE, state->pen.overline);
+      break;
+
+    case 58: { // Underline colour
+      if(argcount - argi < 2)
+        return;
+      VTermColor color;
+      vterm_color_rgb(&color, 0, 0, 0);
+      argi += 1 + lookup_colour(state, CSI_ARG(args[argi+1]), args+argi+2, argcount-argi-2, &color);
+      vterm_state_convert_color_to_rgb(state, &color);
+      state->pen.underline_color = vterm_underline_color(&color);
+      setpenattr_int(state, VTERM_ATTR_UNDERLINE_COLOR, state->pen.underline_color);
+      break;
+    }
+
+    case 59: // Underline colour follows the text
+      state->pen.underline_color = 0;
+      setpenattr_int(state, VTERM_ATTR_UNDERLINE_COLOR, 0);
+      break;
+
     case 73: // Superscript
     case 74: // Subscript
     case 75: // Superscript/subscript off
@@ -494,6 +543,7 @@ static int vterm_state_getpen_color(const VTermColor *col, int argi, long args[]
     else if (VTERM_COLOR_IS_RGB(col)) {
         args[argi++] = CSI_ARG_FLAG_MORE | (fg ? 38 : 48);
         args[argi++] = CSI_ARG_FLAG_MORE | 2;
+        args[argi++] = CSI_ARG_FLAG_MORE | CSI_ARG_MISSING; /* colour space */
         args[argi++] = CSI_ARG_FLAG_MORE | col->rgb.red;
         args[argi++] = CSI_ARG_FLAG_MORE | col->rgb.green;
         args[argi++] = col->rgb.blue;
@@ -508,13 +558,16 @@ INTERNAL int vterm_state_getpen(VTermState *state, long args[], int argcount)
   if(state->pen.bold)
     args[argi++] = 1;
 
+  if(state->pen.faint)
+    args[argi++] = 2;
+
   if(state->pen.italic)
     args[argi++] = 3;
 
   if(state->pen.underline == VTERM_UNDERLINE_SINGLE)
     args[argi++] = 4;
-  if(state->pen.underline == VTERM_UNDERLINE_CURLY)
-    args[argi++] = 4 | CSI_ARG_FLAG_MORE, args[argi++] = 3;
+  if(state->pen.underline >= VTERM_UNDERLINE_CURLY)
+    args[argi++] = 4 | CSI_ARG_FLAG_MORE, args[argi++] = state->pen.underline;
 
   if(state->pen.blink)
     args[argi++] = 5;
@@ -533,6 +586,9 @@ INTERNAL int vterm_state_getpen(VTermState *state, long args[], int argcount)
 
   if(state->pen.underline == VTERM_UNDERLINE_DOUBLE)
     args[argi++] = 21;
+
+  if(state->pen.overline)
+    args[argi++] = 53;
 
   argi = vterm_state_getpen_color(&state->pen.fg, argi, args, true);
 
@@ -597,6 +653,18 @@ int vterm_state_get_penattr(const VTermState *state, VTermAttr attr, VTermValue 
 
   case VTERM_ATTR_BASELINE:
     val->number = state->pen.baseline;
+    return 1;
+
+  case VTERM_ATTR_FAINT:
+    val->boolean = state->pen.faint;
+    return 1;
+
+  case VTERM_ATTR_OVERLINE:
+    val->boolean = state->pen.overline;
+    return 1;
+
+  case VTERM_ATTR_UNDERLINE_COLOR:
+    val->number = state->pen.underline_color;
     return 1;
 
   case VTERM_N_ATTRS:

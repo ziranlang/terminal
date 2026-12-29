@@ -113,14 +113,27 @@ try {
   code points share the leading cell. Colors are resolved 24-bit RGB.
 - `attributes` packs bold 0, underline 1–2, italic 3, blink 4, reverse 5,
   conceal 6, strike 7, font 8–11, double width 12, double height 13–14,
-  small 15, baseline 16–17. `hyperlink` is the OSC 8 URI or `null`.
+  small 15, baseline 16–17, faint 18, overline 19, and bit 20 on top of the
+  underline bits (4 dotted, 5 dashed). `hyperlink` is the OSC 8 URI or `null`.
+- A program can read and change the palette and the text, background, cursor and
+  selection colors with OSC 4, 10–12, 17 and 19. They cover the profile's colors
+  until OSC 104, 110–112, 117 or 119 or a reset. An underline color has 3 bits
+  per channel. Window reports give the grid and its pixel size. A title is never
+  sent back, so a program cannot type through it. `poll` returns the
+  size that a program asked for in `resize`.
+- `focus(pool, id, focused)` of the session entry tells the engine who has the
+  keyboard. Until the first call a program gets no focus reports.
+- In a full-screen program without mouse reports the wheel sends arrow keys, one
+  for each ten rows. DEC mode 1007 turns this off.
 - `paint(id, options)` is a display-free damage consumer returning `PaintCommand`
-  batches: 0 restores background, 1 fills RGB, 2 draws shaped text with RGB,
+  batches: 0 restores background (its sixth value is 0, or 1 plus the RGB
+  background of the program), 1 fills RGB, 2 draws shaped text with RGB,
   weight and italic. Canvas edges are 1–4,096 pixels; set `full` when metrics
   or palette change.
 - `select(id,row,column,mode)` modes: 0 start, 1 extend, 2 finish, 3 all,
   4 clear, 6 Unicode word, 7 logical line. `selection` trims trailing spaces
-  and joins soft-wrapped lines. `selectionHtml` returns the same text in a
+  and joins soft-wrapped lines. A tab stays a tab unless something was written
+  over it. `selectionHtml` returns the same text in a
   preformatted fragment with escaped characters, resolved foreground and background
   colors, bold, italic, underline and strikethrough. `find` searches history and screen; uppercase
   queries are case-sensitive, others use Unicode lowercase matching.

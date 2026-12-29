@@ -41,6 +41,10 @@ int terminal_state_ascii(VTermState *state, const char *bytes, size_t length) {
   return count;
 }
 
+bool terminal_state_wheel_keys(const VTermState *state) {
+  return state->mode.alt_screen && !state->mode.no_alt_scroll;
+}
+
 static void encoding_io(StateStream *stream, VTermEncodingInstance *encoding) {
   static const char names[] = "0ABu";
   int index = 0;

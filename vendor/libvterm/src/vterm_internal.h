@@ -41,7 +41,7 @@ struct VTermPen
   VTermColor fg;
   VTermColor bg;
   unsigned int bold:1;
-  unsigned int underline:2;
+  unsigned int underline:3;
   unsigned int italic:1;
   unsigned int blink:1;
   unsigned int reverse:1;
@@ -50,6 +50,9 @@ struct VTermPen
   unsigned int font:4; /* To store 0-9 */
   unsigned int small:1;
   unsigned int baseline:2;
+  unsigned int faint:1;
+  unsigned int overline:1;
+  unsigned int underline_color:10;
 };
 
 struct VTermState
@@ -132,6 +135,8 @@ struct VTermState
     unsigned int leftrightmargin:1;
     unsigned int bracketpaste:1;
     unsigned int report_focus:1;
+    unsigned int press_only:1; /* X10 mouse reports */
+    unsigned int no_alt_scroll:1;
   } mode;
 
   VTermEncodingInstance encoding[4], encoding_utf8;

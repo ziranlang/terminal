@@ -223,6 +223,8 @@ static int is_cursor_in_scrollregion(const VTermState *state)
 
 static void tab(VTermState *state, int count, int direction)
 {
+  VTermPos start = state->pos;
+
   while(count > 0) {
     if(direction > 0) {
       if(state->pos.col >= THISROWWIDTH(state)-1)
@@ -237,8 +239,13 @@ static void tab(VTermState *state, int count, int direction)
       state->pos.col--;
     }
 
-    if(is_col_tabstop(state, state->pos.col))
+    if(is_col_tabstop(state, state->pos.col) ||
+       (direction > 0 && state->pos.col == THISROWWIDTH(state)-1)) {
       count--;
+      if(direction > 0 && state->callbacks && state->callbacks->tab)
+        (*state->callbacks->tab)(start, state->pos.col - start.col, state->cbdata);
+      start = state->pos;
+    }
   }
 }
 
@@ -502,9 +509,21 @@ static int on_text(const char bytes[], size_t len, void *user)
   return eaten;
 }
 
+/* A control character or sequence ends an unfinished character. */
+static void end_utf8(VTermState *state)
+{
+  VTermEncodingInstance *utf8 = &state->encoding_utf8;
+  if(vterm_utf8_pending(utf8)) {
+    (*utf8->enc->init)(utf8->enc, utf8->data);
+    on_text("\xEF\xBF\xBD", 3, state);
+  }
+}
+
 static int on_control(unsigned char control, void *user)
 {
   VTermState *state = user;
+
+  end_utf8(state);
 
   VTermPos oldpos = state->pos;
 
@@ -542,6 +561,10 @@ static int on_control(unsigned char control, void *user)
   case 0x0f: // LS0 - ECMA-48 8.3.75
     state->gl_set = 0;
     break;
+
+  case 0x1a: // SUB marks an error, seen with vterm_parser_set_emit_nul()
+    on_text("\xE2\x90\xA6", 3, state);
+    return 1;
 
   case 0x84: // IND - DEPRECATED but implemented for completeness
     linefeed(state);
@@ -657,6 +680,8 @@ static int on_escape(const char *bytes, size_t len, void *user)
 {
   VTermState *state = user;
 
+  end_utf8(state);
+
   /* Easier to decode this from the first byte, even though the final
    * byte terminates it
    */
@@ -764,6 +789,8 @@ static int on_escape(const char *bytes, size_t len, void *user)
   {
     VTermPos oldpos = state->pos;
     vterm_state_reset(state, 1);
+    if(state->callbacks && state->callbacks->sb_clear)
+      (*state->callbacks->sb_clear)(state->cbdata);
     if(state->callbacks && state->callbacks->movecursor)
       (*state->callbacks->movecursor)(state->pos, oldpos, state->mode.cursor_visible, state->cbdata);
     return 1;
@@ -836,12 +863,25 @@ static void set_dec_mode(VTermState *state, int num, int val)
     state->mode.autowrap = val;
     break;
 
+  case 9: // X10 mouse, presses only
+    settermprop_int(state, VTERM_PROP_MOUSE, val ? VTERM_PROP_MOUSE_CLICK : VTERM_PROP_MOUSE_NONE);
+    state->mode.press_only = val;
+    break;
+
   case 12:
     settermprop_bool(state, VTERM_PROP_CURSORBLINK, val);
     break;
 
   case 25:
     settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, val);
+    break;
+
+  case 47:
+    settermprop_bool(state, VTERM_PROP_ALTSCREEN, val);
+    break;
+
+  case 66: // DECNKM
+    state->mode.keypad = val;
     break;
 
   case 69: // DECVSSM - vertical split screen mode
@@ -863,6 +903,7 @@ static void set_dec_mode(VTermState *state, int num, int val)
         (num == 1000) ? VTERM_PROP_MOUSE_CLICK :
         (num == 1002) ? VTERM_PROP_MOUSE_DRAG  :
                         VTERM_PROP_MOUSE_MOVE);
+    state->mode.press_only = 0;
     break;
 
   case 1004:
@@ -876,6 +917,10 @@ static void set_dec_mode(VTermState *state, int num, int val)
 
   case 1006:
     state->mouse_protocol = val ? MOUSE_SGR : MOUSE_X10;
+    break;
+
+  case 1007: // Wheel as arrow keys in the alternate screen
+    state->mode.no_alt_scroll = !val;
     break;
 
   case 1015:
@@ -905,11 +950,40 @@ static void set_dec_mode(VTermState *state, int num, int val)
   }
 }
 
+static void request_ansi_mode(VTermState *state, int num)
+{
+  int reply = num == 4 ? (state->mode.insert ? 1 : 2) :
+              num == 20 ? (state->mode.newline ? 1 : 2) : 0;
+  vterm_push_output_sprintf_ctrl(state->vt, C1_CSI, "%d;%d$y", num, reply);
+}
+
 static void request_dec_mode(VTermState *state, int num)
 {
   int reply;
 
   switch(num) {
+    case 2: // DECANM
+    case 8: // DECARM
+    case 1046: // Alternate screen allowed
+      vterm_push_output_sprintf_ctrl(state->vt, C1_CSI, "?%d;3$y", num);
+      return;
+
+    case 9:
+      reply = state->mouse_flags == MOUSE_WANT_CLICK && state->mode.press_only;
+      break;
+
+    case 66:
+      reply = state->mode.keypad;
+      break;
+
+    case 1007:
+      reply = !state->mode.no_alt_scroll;
+      break;
+
+    case 1048:
+      reply = 0;
+      break;
+
     case 1:
       reply = state->mode.cursor;
       break;
@@ -939,7 +1013,7 @@ static void request_dec_mode(VTermState *state, int num)
       break;
 
     case 1000:
-      reply = state->mouse_flags == MOUSE_WANT_CLICK;
+      reply = state->mouse_flags == MOUSE_WANT_CLICK && !state->mode.press_only;
       break;
 
     case 1002:
@@ -966,7 +1040,9 @@ static void request_dec_mode(VTermState *state, int num)
       reply = state->mouse_protocol == MOUSE_RXVT;
       break;
 
+    case 47:
     case 1047:
+    case 1049:
       reply = state->mode.alt_screen;
       break;
 
@@ -988,9 +1064,54 @@ static void request_version_string(VTermState *state)
       VTERM_VERSION_MAJOR, VTERM_VERSION_MINOR);
 }
 
+/* Pt;Pl;Pb;Pr, within the margins in origin mode. False without any cell. */
+static bool rect_args(const VTermState *state, const long args[], int argcount, VTermRect *rect)
+{
+  int origin = state->mode.origin;
+  VTermRect page = {
+    .start_row = origin ? state->scrollregion_top : 0,
+    .end_row   = origin ? SCROLLREGION_BOTTOM(state) : state->rows,
+    .start_col = origin ? SCROLLREGION_LEFT(state) : 0,
+    .end_col   = origin ? SCROLLREGION_RIGHT(state) : state->cols,
+  };
+  long values[4] = { 1, 1, page.end_row - page.start_row, page.end_col - page.start_col };
+
+  for(int i = 0; i < 4 && i < argcount; i++)
+    if(CSI_ARG_OR(args[i], 0) > 0 && (i < 2 || CSI_ARG(args[i]) < values[i]))
+      values[i] = CSI_ARG(args[i]);
+
+  if(values[0] > values[2] || values[1] > values[3])
+    return false;
+
+  rect->start_row = page.start_row + values[0] - 1;
+  rect->start_col = page.start_col + values[1] - 1;
+  rect->end_row   = page.start_row + values[2];
+  rect->end_col   = page.start_col + values[3];
+  return true;
+}
+
+/* Printers, macros, keys and locators that this terminal does not have. */
+static const char *dec_status(int num)
+{
+  switch(num) {
+  case 15: return "?13n";
+  case 25: return "?21n";
+  case 26: return "?27;0;0;5n";
+  case 55: return "?53n";
+  case 56: return "?57;0n";
+  case 62: return "0*{";
+  case 75: return "?70n";
+  case 85: return "?83n";
+  default: return NULL;
+  }
+}
+
 static int on_csi(const char *leader, const long args[], int argcount, const char *intermed, char command, void *user)
 {
   VTermState *state = user;
+
+  end_utf8(state);
+
   int leader_byte = 0;
   int intermed_byte = 0;
   int cancel_phantom = 1;
@@ -1205,6 +1326,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
     rect.end_col   = SCROLLREGION_RIGHT(state);
 
     scroll(state, rect, -count, 0);
+    state->pos.col = SCROLLREGION_LEFT(state);
+    state->at_phantom = 0;
 
     break;
 
@@ -1220,6 +1343,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
     rect.end_col   = SCROLLREGION_RIGHT(state);
 
     scroll(state, rect, count, 0);
+    state->pos.col = SCROLLREGION_LEFT(state);
+    state->at_phantom = 0;
 
     break;
 
@@ -1297,21 +1422,20 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
   case 0x62: { // REP - ECMA-48 8.3.103
     /* There may be no previous glyph, or just an isolated combining mark.
      * Neither has an advance that could move the cursor through the loop. */
-    if(state->combine_width <= 0 || !state->combine_chars[0])
+    if(state->combine_width <= 0 || !state->combine_chars[0] || state->at_phantom)
       break;
     const int row_width = THISROWWIDTH(state);
-    count = CSI_ARG_COUNT(args[0]);
-    col = state->pos.col + count;
-    UBOUND(col, row_width);
-    while (state->pos.col < col) {
+    // Only whole glyphs up to the end of the row
+    for(count = CSI_ARG_COUNT(args[0]);
+        count > 0 && state->pos.col + state->combine_width <= row_width; count--) {
       putglyph(state, state->combine_chars, state->combine_width, state->pos, state->combine_hyperlink);
-      state->pos.col += state->combine_width;
-    }
-    if (state->pos.col + state->combine_width >= row_width) {
-      if (state->mode.autowrap) {
-        state->at_phantom = 1;
+      state->combine_pos = state->pos;
+      if(state->pos.col + state->combine_width == row_width) {
+        state->at_phantom = state->mode.autowrap;
         cancel_phantom = 0;
+        break;
       }
+      state->pos.col += state->combine_width;
     }
     break;
   }
@@ -1319,8 +1443,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
   case 0x63: // DA - ECMA-48 8.3.24
     val = CSI_ARG_OR(args[0], 0);
     if(val == 0)
-      // DEC VT100 response
-      vterm_push_output_sprintf_ctrl(state->vt, C1_CSI, "?1;2c");
+      // VT100 family with horizontal scrolling, colour and rectangles
+      vterm_push_output_sprintf_ctrl(state->vt, C1_CSI, "?61;21;22;28c");
     break;
 
   case LEADER('>', 0x63): // DEC secondary Device Attributes
@@ -1443,26 +1567,68 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
   case LEADER('?', 0x6e): // DECDSR
     val = CSI_ARG_OR(args[0], 0);
 
-    {
-      char *qmark = (leader_byte == '?') ? "?" : "";
-
-      switch(val) {
-      case 0: case 1: case 2: case 3: case 4:
-        // ignore - these are replies
-        break;
-      case 5:
-        vterm_push_output_sprintf_ctrl(state->vt, C1_CSI, "%s0n", qmark);
-        break;
-      case 6: // CPR - cursor position report
-        vterm_push_output_sprintf_ctrl(state->vt, C1_CSI, "%s%d;%dR", qmark, state->pos.row + 1, state->pos.col + 1);
-        break;
-      }
+    if(val == 6) { // CPR - cursor position report
+      row = state->pos.row + 1 - (state->mode.origin ? state->scrollregion_top : 0);
+      col = state->pos.col + 1 - (state->mode.origin ? SCROLLREGION_LEFT(state) : 0);
+      vterm_push_output_sprintf_ctrl(state->vt, C1_CSI,
+          leader_byte == '?' ? "?%d;%d;1R" : "%d;%dR", row, col);
     }
+    else if(leader_byte == '?') {
+      if(dec_status(val))
+        vterm_push_output_sprintf_ctrl(state->vt, C1_CSI, "%s", dec_status(val));
+      else if(val == 63) // DECCKSR of the absent macros
+        vterm_push_output_sprintf_str(state->vt, C1_DCS, true, "%ld!~0000",
+            argcount > 1 ? CSI_ARG_OR(args[1], 0) : 0L);
+    }
+    else if(val == 5)
+      vterm_push_output_sprintf_ctrl(state->vt, C1_CSI, "0n");
     break;
 
 
   case INTERMED('!', 0x70): // DECSTR - DEC soft terminal reset
     vterm_state_reset(state, 0);
+    break;
+
+  case INTERMED('$', 0x70):
+    request_ansi_mode(state, CSI_ARG_OR(args[0], 0));
+    break;
+
+  case INTERMED('$', 0x76): // DECCRA - copy a rectangle
+    cancel_phantom = 0;
+    if(rect_args(state, args, argcount, &rect) && state->callbacks && state->callbacks->copyrect) {
+      VTermRect page;
+      const long whole = CSI_ARG_MISSING;
+      rect_args(state, &whole, 1, &page);
+      VTermPos dest = {
+        .row = page.start_row + (argcount > 5 ? CSI_ARG_COUNT(args[5]) : 1) - 1,
+        .col = page.start_col + (argcount > 6 ? CSI_ARG_COUNT(args[6]) : 1) - 1,
+      };
+      if(dest.row < page.end_row && dest.col < page.end_col) {
+        UBOUND(rect.end_row, rect.start_row + page.end_row - dest.row);
+        UBOUND(rect.end_col, rect.start_col + page.end_col - dest.col);
+        (*state->callbacks->copyrect)(dest, rect, state->cbdata);
+      }
+    }
+    break;
+
+  case INTERMED('$', 0x78): { // DECFRA - fill a rectangle
+    cancel_phantom = 0;
+    uint32_t fill[] = { CSI_ARG_OR(args[0], ' '), 0 };
+    if(((fill[0] >= 0x20 && fill[0] < 0x7f) || (fill[0] >= 0xa0 && fill[0] < 0x100)) &&
+       rect_args(state, args + 1, argcount - 1, &rect)) {
+      VTermPos pos;
+      for(pos.row = rect.start_row; pos.row < rect.end_row; pos.row++)
+        for(pos.col = rect.start_col; pos.col < rect.end_col; pos.col++)
+          putglyph(state, fill, 1, pos, 0);
+    }
+    break;
+  }
+
+  case INTERMED('$', 0x7a): // DECERA - erase a rectangle
+  case INTERMED('$', 0x7b): // DECSERA - except its protected cells
+    cancel_phantom = 0;
+    if(rect_args(state, args, argcount, &rect))
+      erase(state, rect, command == 0x7b);
     break;
 
   case LEADER('?', INTERMED('$', 0x70)):
@@ -1474,10 +1640,14 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
     break;
 
   case INTERMED(' ', 0x71): // DECSCUSR - DEC set cursor shape
-    val = CSI_ARG_OR(args[0], 1);
+    val = CSI_ARG_OR(args[0], 0);
 
     switch(val) {
-    case 0: case 1:
+    case 0:
+      settermprop_bool(state, VTERM_PROP_CURSORBLINK, 1);
+      settermprop_int (state, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_DEFAULT);
+      break;
+    case 1:
       settermprop_bool(state, VTERM_PROP_CURSORBLINK, 1);
       settermprop_int (state, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_BLOCK);
       break;
@@ -1546,8 +1716,16 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
 
     break;
 
-  case 0x73: // DECSLRM - DEC custom
-    // Always allow setting these margins, just they won't take effect without DECVSSM
+  case 0x75: // SCORC
+    savecursor(state, 0);
+    oldpos = state->pos;
+    break;
+
+  case 0x73: // DECSLRM - DEC custom, or SCOSC without DECVSSM
+    if(!state->mode.leftrightmargin) {
+      savecursor(state, 1);
+      break;
+    }
     state->scrollregion_left = CSI_ARG_OR(args[0], 1) - 1;
     state->scrollregion_right = argcount < 2 || CSI_ARG_IS_MISSING(args[1]) ? -1 : CSI_ARG(args[1]);
     LBOUND(state->scrollregion_left, 0);
@@ -1880,6 +2058,8 @@ static int on_osc(int command, VTermStringFragment frag, void *user)
 {
   VTermState *state = user;
 
+  end_utf8(state);
+
   switch(command) {
     case 0:
       settermprop_string(state, VTERM_PROP_ICONNAME, frag);
@@ -1936,17 +2116,19 @@ static void request_status_string(VTermState *state, VTermStringFragment frag)
   switch(tmp[0] | tmp[1]<<8 | tmp[2]<<16) {
     case 'm': {
       // Query SGR
-      long args[20];
+      long args[32];
       int argc = vterm_state_getpen(state, args, sizeof(args)/sizeof(args[0]));
       size_t cur = 0;
 
       cur += snprintf(vt->tmpbuffer + cur, vt->tmpbuffer_len - cur,
-          vt->mode.ctrl8bit ? "\x90" "1$r" : ESC_S "P" "1$r"); // DCS 1$r ...
+          vt->mode.ctrl8bit ? "\x90" "1$r0%s" : ESC_S "P" "1$r0%s", argc ? ";" : ""); // DCS 1$r0; ...
       if(cur >= vt->tmpbuffer_len)
         return;
 
       for(int argi = 0; argi < argc; argi++) {
-        cur += snprintf(vt->tmpbuffer + cur, vt->tmpbuffer_len - cur,
+        if(CSI_ARG_IS_MISSING(args[argi]))
+          cur += snprintf(vt->tmpbuffer + cur, vt->tmpbuffer_len - cur, ":");
+        else cur += snprintf(vt->tmpbuffer + cur, vt->tmpbuffer_len - cur,
             argi == argc - 1             ? "%ld" :
             CSI_ARG_HAS_MORE(args[argi]) ? "%ld:" :
                                            "%ld;",
@@ -1978,7 +2160,7 @@ static void request_status_string(VTermState *state, VTermStringFragment frag)
 
     case ' '|('q'<<8): {
       // Query DECSCUSR
-      int reply;
+      int reply = state->mode.cursor_blink ? 1 : 2;
       switch(state->mode.cursor_shape) {
         case VTERM_PROP_CURSORSHAPE_BLOCK:     reply = 2; break;
         case VTERM_PROP_CURSORSHAPE_UNDERLINE: reply = 4; break;
@@ -2004,6 +2186,8 @@ static void request_status_string(VTermState *state, VTermStringFragment frag)
 static int on_dcs(const char *command, size_t commandlen, VTermStringFragment frag, void *user)
 {
   VTermState *state = user;
+
+  end_utf8(state);
 
   if(commandlen == 2 && strneq(command, "$q", 2)) {
     request_status_string(state, frag);
@@ -2211,6 +2395,8 @@ void vterm_state_reset(VTermState *state, int hard)
   state->mode.leftrightmargin = 0;
   state->mode.bracketpaste    = 0;
   state->mode.report_focus    = 0;
+  state->mode.press_only      = 0;
+  state->mode.no_alt_scroll   = 0;
 
   state->mouse_flags = 0;
 
@@ -2261,6 +2447,9 @@ void vterm_state_reset(VTermState *state, int hard)
     VTermRect rect = { 0, state->rows, 0, state->cols };
     erase(state, rect, 0);
   }
+
+  if(state->callbacks && state->callbacks->reset)
+    (*state->callbacks->reset)(hard, state->cbdata);
 }
 
 void vterm_state_get_cursorpos(const VTermState *state, VTermPos *cursorpos)

@@ -9,7 +9,9 @@ typedef struct {
   int text_x;
   int bold_color, cursor_text; /* Negative without a color of their own. */
   bool bold_bright, blink_text;
-  int line; /* The thickness of light box lines. */
+  int line;  /* The thickness of light box lines. */
+  int decor; /* The thickness of the lines below, over and through text. */
+  int underline, doubled, strike, overline; /* Their first rows. */
 } TerminalPaint;
 
 static int paint_number(zx_value options, const char *name, int low, int high) {
@@ -27,7 +29,7 @@ static void paint_command(zx_value commands, TerminalPaintOperation operation, i
                           bool italic, zx_value text) {
   zx_value command = zxv_array();
   int values[] = {operation, x, y, width, height, (int)color, detail};
-  int count = operation == TERMINAL_PAINT_BACKGROUND ? 5 : 7;
+  int count = operation == TERMINAL_PAINT_BACKGROUND ? 6 : 7;
   for (int i = 0; i < count; i++) {
     zxv_set(command, zxv_number(i), zxv_number(values[i]));
   }
@@ -52,7 +54,76 @@ static bool paint_cursor(Engine *engine, int row, int column, bool blink) {
          engine->cursor.col == column;
 }
 
-/* The displayed text color. KNOWN is the result for palette entry INDEX. */
+static void paint_background(zx_value commands, Engine *engine, int y, int width,
+                             int height) {
+  // One more than the color of the program, or zero for the profile's background.
+  paint_command(commands, TERMINAL_PAINT_BACKGROUND, 0, y, width, height,
+                engine->program_colors[COLOR_BACKGROUND], 0, false, zxv_null());
+}
+
+/* A wave with one period per cell, from the two arcs of a circle. Each column of
+ * pixels covers its first and last row only partly. */
+static void paint_wave(zx_value commands, unsigned color, int x, int y, int width,
+                       int height, int thickness) {
+  double radius = width * sqrt(2) / 4,
+         middle = height - (radius - width / 4.0) - thickness / 2.0;
+  for (int i = 0; i < width; i++) {
+    double at = i + 0.5,
+           across = at < width / 2.0 ? at - width / 4.0 : at - width * 3 / 4.0;
+    double down = sqrt(radius * radius - across * across);
+    double rise = down - width / 4.0, half = thickness * radius / down / 2;
+    double center = middle + (at < width / 2.0 ? -rise : rise);
+    double top = center - half, bottom = center + half;
+    for (int row = (int)floor(top); row < bottom && row < height; row++) {
+      double cover = (bottom < row + 1 ? bottom : row + 1) - (top > row ? top : row);
+      if (row >= 0) {
+        paint_command(commands, TERMINAL_PAINT_RECT, x + i, y + row, 1, 1, color,
+                      (int)(cover * 255 + 0.5), false, zxv_null());
+      }
+    }
+  }
+}
+
+static void paint_underline(const TerminalPaint *paint, zx_value commands, int style,
+                            unsigned color, int x, int y, int cells) {
+  int cw = paint->cw, width = cw * cells, line = paint->decor;
+  int top = y + (style == VTERM_UNDERLINE_DOUBLE ? paint->doubled : paint->underline);
+  if (style == VTERM_UNDERLINE_CURLY) {
+    for (int i = 0; i < cells; i++) {
+      paint_wave(commands, color, x + i * cw, y, cw, paint->ch, line);
+    }
+  } else if (style == VTERM_UNDERLINE_DOTTED) {
+    int dots = cw / (2 * line) > 0 ? cw / (2 * line) : 1;
+    for (int i = 0; i < dots * cells; i++) {
+      paint_rect(commands, color, x + i * cw / dots, top, line, line);
+    }
+  } else if (style == VTERM_UNDERLINE_DASHED) {
+    for (int i = 0; i < cells; i++) {
+      int end = cw / 2 + 1 - cw / 4;
+      paint_rect(commands, color, x + i * cw, top, cw / 4, line);
+      paint_rect(commands, color, x + (i + 1) * cw - end, top, end, line);
+    }
+  } else {
+    paint_rect(commands, color, x, top, width, line);
+    if (style == VTERM_UNDERLINE_DOUBLE) {
+      paint_rect(commands, color, x, top + 2 * line, width, line);
+    }
+  }
+}
+
+// Two dots per cell on the last row mark a hyperlink.
+static void paint_link(const TerminalPaint *paint, zx_value commands, unsigned color,
+                       int x, int y, int cells) {
+  int cw = paint->cw, size = (cw + 4) / 8 > 1 ? (cw + 4) / 8 : 1;
+  for (int i = 0; i < cells; i++) {
+    paint_rect(commands, color, x + i * cw + (cw + 4) / 8, y + paint->ch - 1, size, 1);
+    paint_rect(commands, color, x + i * cw + (cw * 5 + 4) / 8, y + paint->ch - 1, size,
+               1);
+  }
+}
+
+/* The displayed text color. KNOWN is the result for palette entry INDEX. Faint
+ * text is dimmed afterwards. */
 static unsigned paint_foreground(Engine *engine, const TerminalPaint *paint,
                                  const VTermScreenCell *cell, int index,
                                  unsigned known) {
@@ -73,7 +144,7 @@ static bool paint_plain(const VTermScreenCell *cell, int column, int cursor) {
   return code >= 32 && code <= 126 && column != cursor && cell->width == 1 &&
          !cell->chars[1] && !cell->hyperlink && !cell->attrs.reverse &&
          !cell->attrs.conceal && !cell->attrs.underline && !cell->attrs.strike &&
-         !cell->attrs.blink;
+         !cell->attrs.overline && !cell->attrs.blink;
 }
 
 static int paint_run(Engine *engine, const TerminalPaint *paint,
@@ -91,6 +162,7 @@ static int paint_run(Engine *engine, const TerminalPaint *paint,
   int bg_index = VTERM_COLOR_IS_INDEXED(&first->bg) ? first->bg.indexed.idx : -1;
   bool default_bg = VTERM_COLOR_IS_DEFAULT_BG(&first->bg);
   bool bold = first->attrs.bold, italic = first->attrs.italic;
+  bool faint = first->attrs.faint;
   // Plain cells are already single ASCII scalars. Build the ZX string
   // directly, without encoding a temporary byte buffer and decoding it again.
   zx_value letters = zxv_array();
@@ -99,7 +171,7 @@ static int paint_run(Engine *engine, const TerminalPaint *paint,
   for (int col = column + 1; col < end; col++) {
     const VTermScreenCell *cell = &cells[col];
     if (!paint_plain(cell, col, cursor) || cell->attrs.bold != bold ||
-        cell->attrs.italic != italic ||
+        cell->attrs.italic != italic || cell->attrs.faint != faint ||
         VTERM_COLOR_IS_DEFAULT_BG(&cell->bg) != default_bg ||
         paint_foreground(engine, paint, cell, fg_index, fg) != fg ||
         resolve_rgb(engine, &cell->bg, bg_index, bg) != bg) {
@@ -112,6 +184,7 @@ static int paint_run(Engine *engine, const TerminalPaint *paint,
     return 0;
   }
   int x = paint->text_x + column * paint->cw, y = 4 + row * paint->ch;
+  fg = faint ? faint_color(fg) : fg;
   if (highlight) {
     fg = paint->selection_fg;
     bg = paint->selection_bg;
@@ -133,9 +206,10 @@ static void paint_cell(Engine *engine, const TerminalPaint *paint,
     return;
   }
   int x = paint->text_x + column * paint->cw, y = 4 + row * paint->ch;
-  int width = paint->cw * (cell->width > 0 ? cell->width : 1), height = paint->ch;
-  unsigned fg =
-      cell->hyperlink ? 0x5a8fd8 : paint_foreground(engine, paint, cell, -1, 0);
+  int cells = cell->width > 0 ? cell->width : 1;
+  int width = paint->cw * cells, height = paint->ch;
+  unsigned fg = paint_foreground(engine, paint, cell, -1, 0);
+  fg = cell->attrs.faint ? faint_color(fg) : fg;
   unsigned bg = rgb(engine, &cell->bg);
   bool opaque = !VTERM_COLOR_IS_DEFAULT_BG(&cell->bg);
   if (cell->attrs.reverse) {
@@ -169,14 +243,23 @@ static void paint_cell(Engine *engine, const TerminalPaint *paint,
                   cell->attrs.bold && paint->bold ? 700 : 400, cell->attrs.italic,
                   cell_text(cell));
   }
-  if ((cell->attrs.underline || cell->hyperlink) && shown) {
-    paint_rect(commands, fg, x, y + height - 2, width, 1);
-    if (cell->attrs.underline == VTERM_UNDERLINE_DOUBLE) {
-      paint_rect(commands, fg, x, y + height - 4, width, 1);
+  if (cell->attrs.underline && shown) {
+    unsigned color = fg;
+    if (cell->attrs.underline_color) {
+      VTermColor own;
+      vterm_underline_rgb(cell->attrs.underline_color, &own);
+      color = rgb(engine, &own);
     }
+    paint_underline(paint, commands, cell->attrs.underline, color, x, y, cells);
+  }
+  if (cell->hyperlink && shown) {
+    paint_link(paint, commands, fg, x, y, cells);
   }
   if (cell->attrs.strike && shown) {
-    paint_rect(commands, fg, x, y + height / 2, width, 1);
+    paint_rect(commands, fg, x, y + paint->strike, width, paint->decor);
+  }
+  if (cell->attrs.overline && shown) {
+    paint_rect(commands, fg, x, y + paint->overline, width, paint->decor);
   }
   if (cursor && shape == VTERM_PROP_CURSORSHAPE_UNDERLINE) {
     paint_rect(commands, paint->cursor, x, y + height - 2, width, 2);
@@ -332,6 +415,15 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       bg < 0 || shape < 0) {
     return zxv_null();
   }
+  // Colors that the program chose cover those of the profile.
+  cursor = engine->program_colors[COLOR_CURSOR] ? (int)shown_color(engine, COLOR_CURSOR)
+                                                : cursor;
+  bg = engine->program_colors[COLOR_SELECTION]
+           ? (int)shown_color(engine, COLOR_SELECTION)
+           : bg;
+  fg = engine->program_colors[COLOR_SELECTED_TEXT]
+           ? (int)shown_color(engine, COLOR_SELECTED_TEXT)
+           : fg;
   bool blink = zxv_truth(zxv_get(options, zxv_string("blink")));
   bool full = zxv_truth(zxv_get(options, zxv_string("full"))) || !engine->paint_ready ||
               width != engine->paint_width || height != engine->paint_height ||
@@ -369,11 +461,33 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       paint_number(options, "cursorForeground", 0, 0xffffff),
       zxv_truth(zxv_get(options, zxv_string("boldIsBright"))),
       !zxv_equal(zxv_get(options, zxv_string("textVisible")), zxv_boolean(0)),
+      0,
+      0,
+      0,
+      0,
+      0,
       0};
   // Wider cells keep the lines of their font.
   int font = paint_number(options, "fontWidth", 1, 4096);
   font = font < 0 ? cw : font;
   paint.line = font / 5 > 1 ? font / 5 : 1;
+  int font_height = paint_number(options, "fontHeight", 1, 4096);
+  font_height = font_height < 0 ? ch : font_height;
+  int ascent = paint_number(options, "fontAscent", 1, 4096);
+  ascent = ascent < 0 ? font_height * 4 / 5 : ascent;
+  int above = paint_number(options, "fontTop", 0, 4096);
+  above = above < 0 ? 0 : above;
+  int line = (font_height - ascent) / 2 < font_height / 14 ? (font_height - ascent) / 2
+                                                           : font_height / 14;
+  line = line < 1 ? 1 : line;
+  int below = above + font_height;
+  paint.decor = line;
+  paint.underline =
+      above + ascent + line < below - line ? above + ascent + line : below - line;
+  paint.doubled = above + ascent + line < below - 3 * line ? above + ascent + line
+                                                           : below - 3 * line;
+  paint.strike = above + ascent - font_height / 4;
+  paint.overline = above;
   if (engine->paint_bold != paint.bold || engine->paint_monospace != paint.monospace ||
       engine->paint_cw != cw || engine->paint_ch != ch) {
     full = true;
@@ -394,8 +508,7 @@ zx_value terminal_engine_paint(int id, zx_value options) {
   }
   zx_value commands = zxv_array();
   if (full) {
-    paint_command(commands, TERMINAL_PAINT_BACKGROUND, 0, 0, width, height, 0, 0, false,
-                  zxv_null());
+    paint_background(commands, engine, 0, width, height);
   }
   Point first_selected, last_selected;
   ordered(engine, &first_selected, &last_selected);
@@ -404,8 +517,7 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       continue;
     }
     if (!full) {
-      paint_command(commands, TERMINAL_PAINT_BACKGROUND, 0, 4 + row * ch, width, ch, 0,
-                    0, false, zxv_null());
+      paint_background(commands, engine, 4 + row * ch, width, ch);
     }
     // Split text runs at selection boundaries. Painting a highlighted range
     // costs one fill and one shaped run per style, not two commands per cell.
@@ -438,11 +550,11 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       if (zxv_length(line) >= 2 &&
           vterm_screen_get_cell(engine->screen, (VTermPos){row, 0}, &first) &&
           VTERM_COLOR_IS_DEFAULT_BG(&first.bg) && paint_plain(&first, 0, -1)) {
-        paint_command(commands, TERMINAL_PAINT_TEXT, paint.text_x, 4 + row * ch,
-                      (int)zxv_length(line) * cw, ch,
-                      paint_foreground(engine, &paint, &first, -1, 0),
-                      first.attrs.bold && paint.bold ? 700 : 400, first.attrs.italic,
-                      line);
+        unsigned ink = paint_foreground(engine, &paint, &first, -1, 0);
+        paint_command(
+            commands, TERMINAL_PAINT_TEXT, paint.text_x, 4 + row * ch,
+            (int)zxv_length(line) * cw, ch, first.attrs.faint ? faint_color(ink) : ink,
+            first.attrs.bold && paint.bold ? 700 : 400, first.attrs.italic, line);
         engine->dirty[row] = false;
         continue;
       }
@@ -467,12 +579,12 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       }
       if (!cell->chars[0] && col != cursor && !cell->hyperlink &&
           VTERM_COLOR_IS_DEFAULT_BG(&cell->bg) && !cell->attrs.reverse &&
-          !cell->attrs.underline && !cell->attrs.strike) {
+          !cell->attrs.underline && !cell->attrs.strike && !cell->attrs.overline) {
         int from = col++;
         if (highlight) {
           while (col < end && col != cursor && !cells[col].chars[0] &&
                  !cells[col].hyperlink && !cells[col].attrs.underline &&
-                 !cells[col].attrs.strike) {
+                 !cells[col].attrs.strike && !cells[col].attrs.overline) {
             col++;
           }
           paint_rect(commands, paint.selection_bg, paint.text_x + from * cw,
