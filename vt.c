@@ -45,6 +45,7 @@ typedef struct {
   HistoryRow *history;
   VTermPos cursor;
   bool alternate, cursor_visible, cursor_blink, failed, bell;
+  bool ignore_hyperlinks, ignore_urls;
   int track_side;
   VTermColor default_palette[16];
   int cursor_shape, mouse_mode, pushed_rows, trimmed;
@@ -480,7 +481,7 @@ static void output(const char *bytes, size_t length, void *user) {
 
 static uint32_t hyperlink(const char *uri, size_t length, void *user) {
   Engine *engine = user;
-  if (!length || length > 4096 || memchr(uri, 0, length) ||
+  if (engine->ignore_hyperlinks || !length || length > 4096 || memchr(uri, 0, length) ||
       !zx_text_utf8_valid((const unsigned char *)uri, length)) {
     return 0;
   }
@@ -1655,7 +1656,13 @@ static int word_class(Engine *engine, Point point, bool marks) {
   return 2;
 }
 
-zx_value terminal_engine_text_rules(int id, zx_value marks, zx_value rewrap) {
+// Everything but an explicit false leaves a rule on.
+static bool rule_on(zx_value rule) {
+  return !zxv_equal(rule, zxv_boolean(0));
+}
+
+zx_value terminal_engine_text_rules(int id, zx_value marks, zx_value rewrap,
+                                    zx_value hyperlinks, zx_value detect_urls) {
   Engine *engine = lookup(id);
   if (!engine) {
     return zxv_boolean(false);
@@ -1670,7 +1677,9 @@ zx_value terminal_engine_text_rules(int id, zx_value marks, zx_value rewrap) {
     }
     engine->word_marks[engine->word_mark_count++] = c;
   }
-  vterm_screen_enable_reflow(engine->screen, zxv_truth(rewrap));
+  vterm_screen_enable_reflow(engine->screen, rule_on(rewrap));
+  engine->ignore_hyperlinks = !rule_on(hyperlinks);
+  engine->ignore_urls = !rule_on(detect_urls);
   return zxv_boolean(true);
 }
 
@@ -2221,7 +2230,7 @@ zx_value terminal_engine_link(int id, int row, int column) {
   while (cell.chars[0] == UINT32_MAX && point.column > 0) {
     get_cell(engine, (Point){point.row, --point.column}, &cell);
   }
-  if (!link_token_cell(engine, point, &cell)) {
+  if (engine->ignore_urls || !link_token_cell(engine, point, &cell)) {
     return zxv_null();
   }
   Point start = point, previous = point;

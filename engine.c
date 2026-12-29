@@ -19,7 +19,7 @@ static void zx_module_init(void) {
       "boolean; scrollbar?: boolean; boldColor?: number; boldIsBright?: boolean; "
       "cursorForeground?: number; textVisible?: boolean; }\n"
       "export declare const textRules: (id: number, wordCharacters: string, rewrap: "
-      "boolean) => boolean;\n"
+      "boolean, hyperlinks?: boolean, detectUrls?: boolean) => boolean;\n"
       "export type PaintCommand = (number | boolean | string)[];\n"
       "export declare const create: (rows: number, columns: number, history: "
       "number) => number;\n"

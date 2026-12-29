@@ -99,6 +99,16 @@ export function main() {
   }
   expect("rewrapped", widths(true), ["abcdefghij", ""]);
   expect("cut", widths(false), ["abcdef", ""]);
+
+  // Links that a program marks and addresses in plain text have separate switches.
+  function links(hyperlinks: boolean, detectUrls: boolean): (string | null)[] {
+    engine.textRules(id, "", true, hyperlinks, detectUrls);
+    feed("\x1b[2J\x1b[H\x1b]8;;https://a.example/\x07ab\x1b]8;;\x07 https://b.example");
+    return [engine.linkAt(id, 0, 1), engine.linkAt(id, 0, 9)];
+  }
+  expect("all links", links(true, true), ["https://a.example/", "https://b.example"]);
+  expect("marked links", links(true, false), ["https://a.example/", null]);
+  expect("plain links", links(false, true), [null, "https://b.example"]);
   engine.close(id);
   print("terminal appearance passed");
 }

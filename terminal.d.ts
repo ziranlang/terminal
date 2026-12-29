@@ -27,6 +27,8 @@ export interface Profile {
   cursorForeground?: number;
   wordCharacters?: string;
   rewrap?: boolean;
+  hyperlinks?: boolean;
+  detectUrls?: boolean;
   cellWidthScale?: number;
   cellHeightScale?: number;
   scrollOnOutput?: boolean;
@@ -221,7 +223,7 @@ export declare function setBackdrop(
   arg0: SessionPool,
   arg1: Backdrop | null,
   arg2: number,
-  arg3?: "filled" | "tiled" | "centered" | "scaled" | "stretched"
+  arg3?: "filled" | "tiled" | "centered" | "scaled" | "stretched" | "transparent"
 ): void;
 
 export declare function loadBackdrop(arg0: string): Backdrop | null;

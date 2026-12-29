@@ -157,6 +157,13 @@ cairo_surface_t *terminal_load_backdrop(const char *name) {
 }
 
 static void paint_backdrop(cairo_t *cr, Terminal *term, const Backdrop *backdrop) {
+  if (backdrop->style == TRANSPARENT) {
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    zr_surface_color(cr, term->background, backdrop->opacity / 100.0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    return;
+  }
   if (backdrop->opacity == 100) {
     zr_surface_rect(cr, term->background, 1, 0, 0, term->width, term->height);
     return;
@@ -212,12 +219,14 @@ bool terminal_draw(Terminal *term, const Backdrop *backdrop, ZxRuntime *runtime,
       commands.heap->length > 6 * TERMINAL_MAX_ROWS * 1024 + TERMINAL_MAX_ROWS + 2) {
     return false;
   }
+  bool opaque = backdrop->style != TRANSPARENT;
   if (!term->surface || cairo_image_surface_get_width(term->surface) != width ||
-      cairo_image_surface_get_height(term->surface) != height) {
+      cairo_image_surface_get_height(term->surface) != height ||
+      (cairo_image_surface_get_format(term->surface) == CAIRO_FORMAT_RGB24) != opaque) {
     if (term->surface) {
       cairo_surface_destroy(term->surface);
     }
-    term->surface = zr_surface_create(width, height, 1);
+    term->surface = zr_surface_create(width, height, opaque);
   }
   if (cairo_surface_status(term->surface) != CAIRO_STATUS_SUCCESS) {
     return false;
@@ -281,7 +290,7 @@ bool terminal_draw(Terminal *term, const Backdrop *backdrop, ZxRuntime *runtime,
     term->pixels = g_realloc(term->pixels, length);
     term->pixels_length = length;
   }
-  zr_surface_image(term->surface, term->pixels, 1);
+  zr_surface_image(term->surface, term->pixels, opaque);
   zr_surface_text_close(&text);
   cairo_destroy(draw);
   return true;

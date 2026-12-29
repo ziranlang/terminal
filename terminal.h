@@ -42,8 +42,8 @@ void terminal_queue(Terminal *, const char *, size_t);
 char *terminal_cwd(Terminal *);
 cairo_surface_t *terminal_load_backdrop(const char *path);
 
-/* How an image covers the terminal, in the order of BACKDROP_STYLES. */
-typedef enum { FILLED, TILED, CENTERED, SCALED, STRETCHED } BackdropStyle;
+/* How an image covers the terminal. TRANSPARENT shows what is behind the terminal. */
+typedef enum { FILLED, TILED, CENTERED, SCALED, STRETCHED, TRANSPARENT } BackdropStyle;
 
 typedef struct {
   cairo_surface_t *image;

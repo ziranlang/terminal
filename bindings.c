@@ -154,12 +154,12 @@ static void set_backdrop(const ZxValue *args, size_t count) {
       args[1].type == ZX_NULL
           ? NULL
           : zx_check_userdata(args, count, 1, &backdrop_class, "terminal backdrop");
-  static const char *const styles[] = {"filled", "tiled", "centered", "scaled",
-                                       "stretched"};
+  static const char *const styles[] = {"filled", "tiled",     "centered",
+                                       "scaled", "stretched", "transparent"};
   int style = FILLED;
   if (count > 3 && args[3].type == ZX_STRING) {
     char *name = zx_to_utf8(pool->runtime, args[3]);
-    while (style < STRETCHED && strcmp(styles[style], name)) {
+    while (style < TRANSPARENT && strcmp(styles[style], name)) {
       style++;
     }
     bool known = !strcmp(styles[style], name);

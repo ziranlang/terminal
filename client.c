@@ -574,8 +574,8 @@ zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
     return zxv_boolean(0);
   }
   terminal_engine_text_rules(
-      engine, property(settings, "wordCharacters"),
-      zxv_boolean(!zxv_equal(property(settings, "rewrap"), zxv_boolean(0))));
+      engine, property(settings, "wordCharacters"), property(settings, "rewrap"),
+      property(settings, "hyperlinks"), property(settings, "detectUrls"));
   zx_value metrics = transport(pool, id, TERMINAL_IO_MEASURE, NULL, 0);
   field(entry, "cellWidth", zxv_get(metrics, zxv_number(0)));
   field(entry, "cellHeight", zxv_get(metrics, zxv_number(1)));
