@@ -17,6 +17,7 @@ typedef struct {
   int rows, columns;
   char *cwd, *program, **argv;
   bool direct, guest;
+  bool legacy; /* The child reads and writes another character set than UTF-8. */
   cairo_surface_t *surface;
   bool monospace;
   uint32_t background;
@@ -29,6 +30,7 @@ typedef struct {
 bool terminal_spawn(Terminal *);
 bool terminal_foreground(Terminal *);
 bool terminal_signal(Terminal *, int);
+bool terminal_utf8_input(Terminal *, bool);
 void terminal_stop(Terminal *);
 GByteArray *terminal_read(Terminal *, size_t limit);
 void terminal_resize(Terminal *, int rows, int columns);

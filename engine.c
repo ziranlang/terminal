@@ -36,6 +36,7 @@ static void zx_module_init(void) {
       "export declare const key: (id: number, name: string, modifiers: number) "
       "=> boolean;\n"
       "export declare const paste: (id: number, bytes: number[]) => boolean;\n"
+      "export declare const setEncoding: (id: number, name: string) => boolean;\n"
       "export declare const scroll: (id: number, rows: number) => boolean;\n"
       "export declare const history: (id: number, limit: number) => boolean;\n"
       "export declare const select: (id: number, row: number, column: number, "
@@ -79,6 +80,7 @@ static void zx_module_init(void) {
   zxv_export("output", zxv_import("./vt.c", "terminal_engine_output"));
   zxv_export("key", zxv_import("./vt.c", "terminal_engine_key"));
   zxv_export("paste", zxv_import("./vt.c", "terminal_engine_paste"));
+  zxv_export("setEncoding", zxv_import("./vt.c", "terminal_engine_encoding"));
   zxv_export("scroll", zxv_import("./vt.c", "terminal_engine_scroll"));
   zxv_export("history", zxv_import("./vt.c", "terminal_engine_history"));
   zxv_export("select", zxv_import("./vt.c", "terminal_engine_select"));

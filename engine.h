@@ -18,6 +18,10 @@ zx_value terminal_engine_changes(int id);
 zx_value terminal_engine_paint(int id, zx_value options);
 zx_value terminal_engine_output(int id);
 zx_value terminal_engine_key(int id, zx_value name, int modifiers);
+// Character set of the child's byte stream. Screen text stays Unicode.
+zx_value terminal_engine_encoding(int id, zx_value name);
+bool terminal_engine_legacy(int id);
+bool terminal_engine_encodable(int id, zx_value text);
 zx_value terminal_engine_paste(int id, zx_value bytes);
 zx_value terminal_engine_scroll(int id, int rows);
 #define TERMINAL_TRACK_WIDTH 12

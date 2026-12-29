@@ -98,6 +98,12 @@ try {
   sets resolved defaults and the ambiguous-width policy. `key` and `paste`
   produce reply/input bytes; `output` drains up to 65,536 bytes at a time and
   `info().pending` reports the queue length.
+- `setEncoding(id,name)` selects the character set of the child's byte stream.
+  It accepts UTF-8 and the sets of the text module's `charset.h`, ignores case
+  and returns `false` for any other name. `feed` decodes the bytes, including
+  8-bit controls. `key` and `paste` encode text, and return `false` without
+  queuing anything if the set lacks one of its characters. Control replies and
+  mouse reports stay unencoded. The screen, selection and title are Unicode.
 - `snapshot` returns every visible cell; `changes` returns metadata with
   `null` for unchanged rows. Both consume `dirtyRows` — one consumer per
   engine. Wide characters have width 2 and a `0xffffffff` follower; combining
@@ -154,7 +160,11 @@ I/O.
 `launch(pool,shell,cwd,command,history,options)` accepts `login` for a shell
 with a leading dash in argv[0] and `direct` for a quoted command line.
 Direct commands use GLib argument parsing and `execvp` without a shell.
-`open` retains shell `-c` semantics. `hasForegroundJob` detects a direct
+`encoding` names the character set of the session, UTF-8 by default. An
+unknown name returns 0. `setEncoding(pool,id,name)` changes a running session
+and tells the line discipline whether to erase UTF-8 characters or bytes.
+`encodable(pool,id,text)` checks a text first, and `paste` returns `false` for
+one that cannot be sent. `open` retains shell `-c` semantics. `hasForegroundJob` detects a direct
 command or another foreground group. `sendSignal` accepts HUP, INT, QUIT,
 KILL, TERM, STOP and CONT. Only the current PTY foreground group can be
 addressed. `relaunch` requires a fully drained, exited session and retains

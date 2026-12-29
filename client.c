@@ -210,14 +210,23 @@ zx_value terminal_launch(zx_value pool, zx_value shell, zx_value cwd, zx_value c
   if (!engine) {
     return zxv_number(0);
   }
+  zx_value encoding = property(options, "encoding");
+  if (zxv_equal(encoding, zxv_undefined())) {
+    encoding = zxv_string("UTF-8");
+  }
+  if (!zxv_truth(terminal_engine_encoding(engine, encoding))) {
+    terminal_engine_close(engine);
+    return zxv_number(0);
+  }
   zx_value args[] = {host_pool(pool),
                      shell,
                      cwd,
                      command,
                      history,
                      true_result(property(options, "direct")),
-                     true_result(property(options, "login"))};
-  zx_value id = request(TERMINAL_OPEN, args, 7);
+                     true_result(property(options, "login")),
+                     zxv_boolean(terminal_engine_legacy(engine))};
+  zx_value id = request(TERMINAL_OPEN, args, 8);
   if (!zxv_truth(id)) {
     terminal_engine_close(engine);
     return id;
@@ -260,6 +269,22 @@ zx_value terminal_send_signal(zx_value pool, zx_value id, zx_value name) {
     }
   }
   return zxv_boolean(0);
+}
+
+zx_value terminal_set_encoding(zx_value pool, zx_value id, zx_value name) {
+  zx_value entry = record(pool, id);
+  if (zxv_equal(entry, zxv_null()) ||
+      !zxv_truth(terminal_engine_encoding(engine_id(entry), name))) {
+    return zxv_boolean(0);
+  }
+  zx_value utf8 = zxv_boolean(!terminal_engine_legacy(engine_id(entry)));
+  return true_result(session(host_pool(pool), id, TERMINAL_UTF8_INPUT, &utf8, 1));
+}
+
+zx_value terminal_encodable(zx_value pool, zx_value id, zx_value text) {
+  zx_value entry = record(pool, id);
+  return zxv_boolean(!zxv_equal(entry, zxv_null()) &&
+                     terminal_engine_encodable(engine_id(entry), text));
 }
 
 zx_value terminal_reset(zx_value pool, zx_value id, zx_value clear) {
@@ -559,10 +584,11 @@ zx_value terminal_key(zx_value pool, zx_value id, zx_value name, zx_value mods,
   return zxv_boolean(accepted);
 }
 
-void terminal_paste(zx_value pool, zx_value id, zx_value text) {
+zx_value terminal_paste(zx_value pool, zx_value id, zx_value text) {
   zx_value entry = record(pool, id);
-  if (zxv_equal(entry, zxv_null()) || !zxv_truth(property(entry, "writable"))) {
-    return;
+  if (zxv_equal(entry, zxv_null()) || !zxv_truth(property(entry, "writable")) ||
+      !terminal_engine_encodable(engine_id(entry), text)) {
+    return zxv_boolean(0);
   }
   int engine = engine_id(entry);
   zxv_truth(
@@ -572,6 +598,7 @@ void terminal_paste(zx_value pool, zx_value id, zx_value text) {
     zxv_throw(zxv_string("Terminal paste exceeds the available output buffer"));
   }
   flush(pool, id, entry);
+  return zxv_boolean(1);
 }
 
 zx_value terminal_pointer(zx_value pool, zx_value id, zx_value x, zx_value y,

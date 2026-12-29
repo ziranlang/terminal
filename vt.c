@@ -4,6 +4,7 @@
 #include "../text/regex.h"
 #include "../text/encoding.h"
 #include "../text/ziran_text.h"
+#include "../text/charset.h"
 
 #include <limits.h>
 #include <stdint.h>
@@ -73,6 +74,8 @@ typedef struct {
   bool paint_ready, paint_blink, paint_bold, paint_monospace;
   int paint_cw, paint_ch;
   zx_value painted[TERMINAL_ROW_LIMIT];
+  // Empty for UTF-8. Only the byte stream of the child uses this set.
+  ZxCharset charset;
 } Engine;
 
 static Engine *engines[ENGINE_LIMIT];
@@ -596,6 +599,7 @@ void terminal_engine_close(int id) {
     free(engine->lines);
     free(engine->output);
     free(engine->clipboard);
+    zx_charset_close(&engine->charset);
     for (int link = 0; link < engine->link_count; link++) {
       free(engine->links[link]);
     }
@@ -621,6 +625,35 @@ static bool byte_array(zx_value bytes, size_t limit) {
   return true;
 }
 
+// Convert legacy input to the UTF-8 that the VT parser reads. An 8-bit control
+// becomes its 7-bit form, which the parser also accepts in UTF-8 mode.
+static bool parse_bytes(Engine *engine, const char *bytes, size_t length) {
+  if (!engine->charset.set) {
+    return vterm_input_write(engine->vt, bytes, length) == length;
+  }
+  unsigned char text[1024];
+  size_t used = 0;
+  for (size_t i = 0; i < length; i++) {
+    uint32_t codes[ZX_CHARSET_OUTPUT];
+    int count = zx_charset_decode(&engine->charset, (unsigned char)bytes[i], codes);
+    for (int n = 0; n < count; n++) {
+      if (codes[n] >= 0x80 && codes[n] < 0xa0) {
+        text[used++] = 033;
+        text[used++] = (unsigned char)(codes[n] - 0x40);
+      } else {
+        used += zx_text_utf8_sequence(codes[n], text + used);
+      }
+    }
+    if (used > sizeof text - 4 * ZX_CHARSET_OUTPUT || i + 1 == length) {
+      if (vterm_input_write(engine->vt, (const char *)text, used) != used) {
+        return false;
+      }
+      used = 0;
+    }
+  }
+  return true;
+}
+
 static bool write_packet(Engine *engine, const char *buffer, size_t length) {
   size_t used = vterm_input_write(engine->vt, buffer, length);
   vterm_screen_flush_damage(engine->screen);
@@ -635,6 +668,7 @@ zx_value terminal_engine_reset(int id, zx_value clear) {
   // Cancel even an unfinished OSC/CSI, then switch back to the primary
   // screen before resetting modes. A soft reset preserves its visible text.
   static const char cancel[] = "\030\033[?1049l";
+  zx_charset_flush(&engine->charset);
   if (!write_packet(engine, cancel, engine->alternate ? sizeof cancel - 1 : 1)) {
     return zxv_boolean(false);
   }
@@ -712,9 +746,10 @@ zx_value terminal_engine_feed(int id, zx_value bytes) {
     }
     buffer[i] = (char)byte;
   }
-  bool ok = write_packet(engine, buffer, length);
+  bool ok = parse_bytes(engine, buffer, length);
+  vterm_screen_flush_damage(engine->screen);
   free(buffer);
-  return zxv_boolean(ok);
+  return zxv_boolean(ok && !engine->failed);
 }
 
 // The parser has already scrolled out the original viewport. Insert only
@@ -785,9 +820,9 @@ static bool parse_octets(Engine *engine, zx_value bytes, int start, int end) {
   for (int i = 0; i < length; i++) {
     buffer[i] = (char)zxv_char_code(bytes, start + i);
   }
-  size_t used = vterm_input_write(engine->vt, buffer, (size_t)length);
+  bool parsed = parse_bytes(engine, buffer, (size_t)length);
   free(buffer);
-  return used == (size_t)length && !engine->failed;
+  return parsed && !engine->failed;
 }
 
 // Keep the prefix (including any partial line) and final screenful in the
@@ -1119,6 +1154,53 @@ bool terminal_engine_direct_key(int id) {
   return engine && !engine->failed && !engine->output_length;
 }
 
+zx_value terminal_engine_encoding(int id, zx_value name) {
+  Engine *engine = lookup(id);
+  char text[32];
+  if (!engine || !zxv_is_string(name) || zxv_length(name) >= sizeof text) {
+    return zxv_boolean(false);
+  }
+  size_t length = (size_t)zxv_length(name);
+  for (size_t i = 0; i < length; i++) {
+    int unit = (int)zxv_char_code(name, i);
+    text[i] = (char)(unit >= 'a' && unit <= 'z' ? unit - 32 : unit < 128 ? unit : '?');
+  }
+  text[length] = 0;
+  ZxCharset next = {0};
+  if (strcmp(text, "UTF-8") && !zx_charset_open(&next, text)) {
+    return zxv_boolean(false);
+  }
+  zx_charset_close(&engine->charset);
+  engine->charset = next;
+  return zxv_boolean(true);
+}
+
+bool terminal_engine_legacy(int id) {
+  Engine *engine = lookup(id);
+  return engine && engine->charset.set;
+}
+
+static int encode_scalar(Engine *engine, uint32_t code,
+                         unsigned char bytes[ZX_CHARSET_OUTPUT]) {
+  return engine->charset.set ? zx_charset_encode(&engine->charset, code, bytes)
+                             : (int)zx_text_utf8_sequence(code, bytes);
+}
+
+bool terminal_engine_encodable(int id, zx_value text) {
+  Engine *engine = lookup(id);
+  if (!engine || !zxv_is_string(text)) {
+    return false;
+  }
+  double length = engine->charset.set ? zxv_length(text) : 0;
+  for (double at = 0; at < length;) {
+    unsigned char bytes[ZX_CHARSET_OUTPUT];
+    if (encode_scalar(engine, zx_text_scalar(text, &at, length), bytes) < 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 zx_value terminal_engine_key(int id, zx_value name, int modifiers) {
   Engine *engine = lookup(id);
   if (!engine || engine->failed || !zxv_is_string(name) || modifiers < 0 ||
@@ -1178,7 +1260,9 @@ zx_value terminal_engine_key(int id, zx_value name, int modifiers) {
     vterm_keyboard_key(engine->vt, VTERM_KEY_FUNCTION(function), modifiers);
     return zxv_boolean(!engine->failed);
   }
-  if (!length || length > 1024) {
+  // Never send part of a text, or a substitute for a character that the
+  // selected set lacks.
+  if (!length || length > 1024 || !terminal_engine_encodable(id, name)) {
     return zxv_boolean(false);
   }
   for (size_t i = 0; i < length; i++) {
@@ -1193,9 +1277,43 @@ zx_value terminal_engine_key(int id, zx_value name, int modifiers) {
     if (code >= 0xd800 && code <= 0xdfff) {
       code = 0xfffd;
     }
+    if (code >= 0x80 && !(modifiers & VTERM_MOD_CTRL)) {
+      unsigned char bytes[ZX_CHARSET_OUTPUT];
+      if (modifiers & VTERM_MOD_ALT) {
+        output("\033", 1, engine);
+      }
+      output((const char *)bytes, (size_t)encode_scalar(engine, code, bytes), engine);
+      continue;
+    }
     vterm_keyboard_unichar(engine->vt, code, modifiers & ~VTERM_MOD_SHIFT);
   }
   return zxv_boolean(!engine->failed);
+}
+
+// Convert UTF-8 text in place of BUFFER. Two bytes are the least that can grow
+// to the four of GB18030.
+static bool encode_paste(Engine *engine, unsigned char **buffer, size_t *length) {
+  unsigned char *encoded = malloc(*length * 2 + 1);
+  size_t used = 0;
+  for (size_t at = 0; encoded && at < *length;) {
+    unsigned code;
+    int count = zx_text_utf8_next(*buffer, *length, &at, &code) == ZX_TEXT_OK
+                    ? zx_charset_encode(&engine->charset, code, encoded + used)
+                    : -1;
+    if (count < 0) {
+      free(encoded);
+      return false;
+    }
+    used += (size_t)count;
+  }
+  if (!encoded || used + engine->output_length + 12 > OUTPUT_LIMIT) {
+    free(encoded);
+    return false;
+  }
+  free(*buffer);
+  *buffer = encoded;
+  *length = used;
+  return true;
 }
 
 zx_value terminal_engine_paste(int id, zx_value bytes) {
@@ -1209,7 +1327,6 @@ zx_value terminal_engine_paste(int id, zx_value bytes) {
   if (!buffer) {
     return zxv_boolean(false);
   }
-  vterm_keyboard_start_paste(engine->vt);
   for (size_t i = 0; i < zxv_length(bytes); i++) {
     unsigned char byte = (unsigned char)zxv_as_number(zxv_get(bytes, zxv_number(i)));
     if (byte == '\r' && i + 1 < zxv_length(bytes) &&
@@ -1223,6 +1340,11 @@ zx_value terminal_engine_paste(int id, zx_value bytes) {
       buffer[used++] = byte;
     }
   }
+  if (engine->charset.set && !encode_paste(engine, &buffer, &used)) {
+    free(buffer);
+    return zxv_boolean(false);
+  }
+  vterm_keyboard_start_paste(engine->vt);
   output((const char *)buffer, used, engine);
   free(buffer);
   vterm_keyboard_end_paste(engine->vt);

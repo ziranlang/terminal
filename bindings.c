@@ -204,6 +204,7 @@ static ZxValue open_session(ZxRuntime *r, const ZxValue *args, size_t count) {
       term->argv[2] = g_strdup(command);
     }
   }
+  term->legacy = count > 7 && args[7].type == ZX_BOOLEAN && args[7].number;
   bool started = term->program && *term->program && terminal_spawn(term);
   free(shell);
   free(cwd);
@@ -268,7 +269,7 @@ static ZxValue text_value(ZxRuntime *r, char *text) {
 static ZxValue session(ZxRuntime *r, const ZxValue *args, size_t count) {
   Pool *pool = get_pool(args, count);
   int id = exact_integer(args, count, 1, 0, G_MAXINT);
-  int op = exact_integer(args, count, 2, TERMINAL_CLOSE, TERMINAL_RELAUNCH);
+  int op = exact_integer(args, count, 2, TERMINAL_CLOSE, TERMINAL_UTF8_INPUT);
   guint index;
   Terminal *term = get_session(pool, id, &index);
   if (!term) {
@@ -291,6 +292,11 @@ static ZxValue session(ZxRuntime *r, const ZxValue *args, size_t count) {
     int index = exact_integer(args, count, 0, 0, G_N_ELEMENTS(signals) - 1);
     return zx_boolean(terminal_signal(term, signals[index]));
   }
+  case TERMINAL_UTF8_INPUT:
+    if (!count || args[0].type != ZX_BOOLEAN) {
+      zx_error("terminal UTF-8 input requires a boolean");
+    }
+    return zx_boolean(terminal_utf8_input(term, args[0].number));
   case TERMINAL_RELAUNCH:
     return zx_boolean(term->status >= 0 && terminal_spawn(term));
   case TERMINAL_DIRECTORY:

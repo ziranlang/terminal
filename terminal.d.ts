@@ -91,7 +91,7 @@ export declare function pointer(
   arg6: number
 ): boolean;
 
-export declare function paste(arg0: SessionPool, arg1: number, arg2: string): void;
+export declare function paste(arg0: SessionPool, arg1: number, arg2: string): boolean;
 
 export declare function key(
   arg0: SessionPool,
@@ -130,6 +130,18 @@ export declare function measure(
 
 export declare function reset(arg0: SessionPool, arg1: number, arg2: boolean): boolean;
 
+export declare function encodable(
+  arg0: SessionPool,
+  arg1: number,
+  arg2: string
+): boolean;
+
+export declare function setEncoding(
+  arg0: SessionPool,
+  arg1: number,
+  arg2: string
+): boolean;
+
 export declare function relaunch(arg0: SessionPool, arg1: number): boolean;
 
 export declare function sendSignal(
@@ -146,7 +158,7 @@ export declare function launch(
   arg2: string,
   arg3: string,
   arg4: number,
-  arg5: { direct?: boolean; login?: boolean }
+  arg5: { direct?: boolean; login?: boolean; encoding?: string }
 ): number;
 
 export declare function open(

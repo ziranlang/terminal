@@ -11,6 +11,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 
 static void flush_output(Terminal *term) {
@@ -47,6 +48,21 @@ bool terminal_signal(Terminal *term, int number) {
   // supplies a PID, and zero must never target the host process group.
   pid_t group = tcgetpgrp(term->fd);
   return group > 1 && group != getpgrp() && kill(-group, number) == 0;
+}
+
+// The line discipline erases one byte or one UTF-8 character at a time.
+static bool utf8_line_input(int fd, bool enabled) {
+  struct termios mode;
+  if (tcgetattr(fd, &mode) < 0) {
+    return false;
+  }
+  mode.c_iflag = enabled ? mode.c_iflag | IUTF8 : mode.c_iflag & ~(tcflag_t)IUTF8;
+  return tcsetattr(fd, TCSANOW, &mode) == 0;
+}
+
+bool terminal_utf8_input(Terminal *term, bool enabled) {
+  term->legacy = !enabled;
+  return term->fd < 0 || utf8_line_input(term->fd, enabled);
 }
 
 // The host process directory is unrelated to the guest namespace. Only the
@@ -124,6 +140,7 @@ bool terminal_spawn(Terminal *term) {
   }
   if (term->child == 0) {
     signal(SIGPIPE, SIG_DFL);
+    (void)utf8_line_input(STDIN_FILENO, !term->legacy);
     const char *home = getenv("HOME");
     if (term->guest) {
       char descriptor[32];

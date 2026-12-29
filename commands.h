@@ -22,7 +22,8 @@ typedef enum {
   TERMINAL_PROFILE = 3,
   TERMINAL_FOREGROUND,
   TERMINAL_SIGNAL,
-  TERMINAL_RELAUNCH
+  TERMINAL_RELAUNCH,
+  TERMINAL_UTF8_INPUT
 } TerminalSessionOperation;
 
 typedef enum {

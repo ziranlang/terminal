@@ -27,7 +27,11 @@ static void zx_module_init(void) {
       "string, command: string, history: number) => number;\n"
       "export declare const launch: (pool: SessionPool, shell: string, cwd: string, "
       "command: string, history: number, options: { direct?: boolean; login?: boolean; "
-      "}) => number;\n"
+      "encoding?: string; }) => number;\n"
+      "export declare const setEncoding: (pool: SessionPool, id: number, name: string) "
+      "=> boolean;\n"
+      "export declare const encodable: (pool: SessionPool, id: number, text: string) "
+      "=> boolean;\n"
       "export declare const hasForegroundJob: (pool: SessionPool, id: number) => "
       "boolean;\n"
       "export declare const sendSignal: (pool: SessionPool, id: number, signal: "
@@ -50,7 +54,7 @@ static void zx_module_init(void) {
       "export declare const key: (pool: SessionPool, id: number, name: string, "
       "mods: number, binding: number) => boolean;\n"
       "export declare const paste: (pool: SessionPool, id: number, text: "
-      "string) => void;\n"
+      "string) => boolean;\n"
       "export declare const pointer: (pool: SessionPool, id: number, x: number, "
       "y: number, mode: number, button: number, mods: number) => boolean;\n"
       "export declare const selection: (pool: SessionPool, id: number) => "
@@ -83,6 +87,8 @@ static void zx_module_init(void) {
   zxv_export("hasForegroundJob", zxv_import("./client.c", "terminal_has_job"));
   zxv_export("sendSignal", zxv_import("./client.c", "terminal_send_signal"));
   zxv_export("relaunch", zxv_import("./client.c", "terminal_relaunch"));
+  zxv_export("setEncoding", zxv_import("./client.c", "terminal_set_encoding"));
+  zxv_export("encodable", zxv_import("./client.c", "terminal_encodable"));
   zxv_export("reset", zxv_import("./client.c", "terminal_reset"));
   zxv_export("measure", zxv_import("./client.c", "terminal_measure_font"));
   zxv_export("close", zxv_import("./client.c", "terminal_close_session"));
