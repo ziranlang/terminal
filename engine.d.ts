@@ -13,6 +13,10 @@ export interface PaintOptions {
   blink: boolean;
   full?: boolean;
   scrollbar?: boolean;
+  boldColor?: number;
+  boldIsBright?: boolean;
+  cursorForeground?: number;
+  textVisible?: boolean;
 }
 
 export type PaintCommand = (number | boolean | string)[];
@@ -148,6 +152,8 @@ export declare function scroll(arg0: number, arg1: number): boolean;
 export declare function load(arg0: string): number;
 
 export declare function save(arg0: number): string | null;
+
+export declare function textRules(arg0: number, arg1: string, arg2: boolean): boolean;
 
 export declare function setEncoding(arg0: number, arg1: string): boolean;
 

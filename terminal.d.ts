@@ -22,6 +22,13 @@ export interface Profile {
   allowBold: boolean;
   ambiguousWidthWide?: boolean;
   palette?: number[];
+  boldColor?: number;
+  boldIsBright?: boolean;
+  cursorForeground?: number;
+  wordCharacters?: string;
+  rewrap?: boolean;
+  cellWidthScale?: number;
+  cellHeightScale?: number;
   scrollOnOutput?: boolean;
   scrollbar?: "left" | "right" | "hidden";
 }
@@ -115,7 +122,8 @@ export declare function frame(
   arg1: number,
   arg2: number,
   arg3: number,
-  arg4: boolean
+  arg4: boolean,
+  arg5?: boolean
 ): number;
 
 export declare function profile(
@@ -132,7 +140,9 @@ export declare function close(arg0: SessionPool, arg1: number): void;
 
 export declare function measure(
   arg0: string,
-  arg1: number
+  arg1: number,
+  arg2?: number,
+  arg3?: number
 ): { width: number; height: number } | null;
 
 export declare function reset(arg0: SessionPool, arg1: number, arg2: boolean): boolean;
@@ -210,7 +220,8 @@ export declare function readConfig(): string | null;
 export declare function setBackdrop(
   arg0: SessionPool,
   arg1: Backdrop | null,
-  arg2: number
+  arg2: number,
+  arg3?: "filled" | "tiled" | "centered" | "scaled" | "stretched"
 ): void;
 
 export declare function loadBackdrop(arg0: string): Backdrop | null;

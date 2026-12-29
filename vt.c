@@ -72,9 +72,12 @@ typedef struct {
   bool clipboard_pending;
   VTermSelectionMask clipboard_query;
   int paint_width, paint_height, paint_rows, paint_columns, paint_offset, paint_history;
-  bool paint_ready, paint_blink, paint_bold, paint_monospace;
+  bool paint_ready, paint_blink, paint_blink_text, paint_bold, paint_monospace;
   int paint_cw, paint_ch;
   zx_value painted[TERMINAL_ROW_LIMIT];
+  // Punctuation that a double-click selects as part of a word.
+  uint32_t word_marks[64];
+  int word_mark_count;
   // Empty for UTF-8. Only the byte stream of the child uses this set.
   ZxCharset charset;
 } Engine;
@@ -1633,7 +1636,7 @@ static zx_value cell_text(const VTermScreenCell *cell) {
   return text;
 }
 
-static int word_class(Engine *engine, Point point) {
+static int word_class(Engine *engine, Point point, bool marks) {
   VTermScreenCell cell;
   get_cell(engine, point, &cell);
   uint32_t c = cell.chars[0];
@@ -1641,7 +1644,34 @@ static int word_class(Engine *engine, Point point) {
   if (!c || (zx_text_is_space(c) && c != 0x0b && c != 0x85)) {
     return 0;
   }
-  return c == UINT32_MAX || c == '_' || zx_text_is_alnum(c) ? 1 : 2;
+  if (c == UINT32_MAX || c == '_' || zx_text_is_alnum(c)) {
+    return 1;
+  }
+  for (int i = 0; marks && i < engine->word_mark_count; i++) {
+    if (engine->word_marks[i] == c) {
+      return 1;
+    }
+  }
+  return 2;
+}
+
+zx_value terminal_engine_text_rules(int id, zx_value marks, zx_value rewrap) {
+  Engine *engine = lookup(id);
+  if (!engine) {
+    return zxv_boolean(false);
+  }
+  engine->word_mark_count = 0;
+  size_t length = zxv_is_string(marks) ? zxv_length(marks) : 0;
+  for (size_t i = 0; i < length && engine->word_mark_count < 64; i++) {
+    uint32_t c = (uint32_t)zxv_char_code(marks, i);
+    if (c >= 0xd800 && c < 0xdc00 && i + 1 < length) {
+      c = 0x10000 + ((c - 0xd800) << 10) +
+          ((uint32_t)zxv_char_code(marks, ++i) - 0xdc00);
+    }
+    engine->word_marks[engine->word_mark_count++] = c;
+  }
+  vterm_screen_enable_reflow(engine->screen, zxv_truth(rewrap));
+  return zxv_boolean(true);
 }
 
 // Selection coordinates are relative to the live screen, including negative
@@ -1723,14 +1753,14 @@ zx_value terminal_engine_select(int id, int row, int column, int mode) {
       }
       last = first;
       Point left = {start, first}, right = left;
-      int category = word_class(engine, left);
+      int category = word_class(engine, left, true);
       while (previous_logical_cell(engine, &left) &&
-             word_class(engine, left) == category) {
+             word_class(engine, left, true) == category) {
         start = left.row;
         first = left.column;
       }
       while (next_logical_cell(engine, &right) &&
-             word_class(engine, right) == category) {
+             word_class(engine, right, true) == category) {
         end = right.row;
         last = right.column;
       }
@@ -2069,9 +2099,10 @@ static int search_rows(Engine *engine, zx_value needle, int direction, bool sens
         continue;
       }
       Point left = from, right = to;
-      if (whole &&
-          ((previous_logical_cell(engine, &left) && word_class(engine, left) == 1) ||
-           (next_logical_cell(engine, &right) && word_class(engine, right) == 1))) {
+      if (whole && ((previous_logical_cell(engine, &left) &&
+                     word_class(engine, left, false) == 1) ||
+                    (next_logical_cell(engine, &right) &&
+                     word_class(engine, right, false) == 1))) {
         continue;
       }
       found = from;

@@ -4,7 +4,7 @@
 zx_value terminal_poll(zx_value pool, zx_value id);
 
 zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value height,
-                        zx_value blink);
+                        zx_value blink, zx_value text_visible);
 zx_value terminal_image(double handle);
 zx_value terminal_key(zx_value pool, zx_value id, zx_value name, zx_value mods,
                       zx_value binding);
@@ -82,8 +82,9 @@ static zx_value view_event(zx_value context, zx_value args) {
     if (u_is_undefined(blink)) {
       blink = zxv_boolean(((long long)u_value_number(event) / 500) % 2 == 0);
     }
-    zx_value image = terminal_frame(pool, id, u_get(bounds, "width"),
-                                    u_get(bounds, "height"), blink);
+    zx_value image =
+        terminal_frame(pool, id, u_get(bounds, "width"), u_get(bounds, "height"), blink,
+                       u_read(props, "textVisible"));
     bool changed =
         !zxv_equal(image, u_get(state, "image")) || !zxv_equal(id, u_get(state, "id"));
     u_set(state, "image", image);

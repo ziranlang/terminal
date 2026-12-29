@@ -20,6 +20,9 @@ zx_value terminal_engine_output(int id);
 zx_value terminal_engine_key(int id, zx_value name, int modifiers);
 // Character set of the child's byte stream. Screen text stays Unicode.
 zx_value terminal_engine_encoding(int id, zx_value name);
+// Marks that a double-click takes as part of a word, and whether a new width wraps
+// the lines on the screen again.
+zx_value terminal_engine_text_rules(int id, zx_value marks, zx_value rewrap);
 bool terminal_engine_encodable(int id, zx_value text);
 zx_value terminal_engine_paste(int id, zx_value bytes);
 // The whole state as a byte string, and a new engine with that state. Only an

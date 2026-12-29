@@ -193,6 +193,16 @@ the next process. The first call lets later messages wake the UI loop, and
 which only the user can open. Each `TAIJI_ROOT` has its own groups. A moved
 session reports its exit status on Linux 6.15 or later, and 255 on older kernels.
 
+`profile` also takes optional looks. `boldIsBright` draws bold text of the first
+eight palette colors in their bright variants, and `boldColor` colors other bold
+text. `cursorForeground` colors the text under a block cursor. `cellWidthScale` and
+`cellHeightScale`, from 1 to 2, add space around the characters. Pass both to
+`measure` as well. `wordCharacters` lists the marks that a double-click takes as part
+of a word, and `rewrap: false` keeps lines as they are when the width changes.
+Blinking text follows `textVisible`, the last argument of `frame` and a property of
+`TerminalView`. `setBackdrop` accepts the image style `filled`, `tiled`, `centered`,
+`scaled` or `stretched`.
+
 `startProgram(argv,directory)` starts a program without a terminal, such as
 another window. It returns an empty text, or the reason when it cannot start.
 Under `TAIJI_ROOT` the words are a guest command and `directory` a guest folder.

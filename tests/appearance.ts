@@ -1,0 +1,104 @@
+import { print } from "ziran";
+import * as engine from "../engine";
+
+const id = engine.create(4, 24, 100);
+const options: engine.PaintOptions = {
+  width: 400,
+  height: 100,
+  cellWidth: 10,
+  cellHeight: 20,
+  cursor: 0xffffff,
+  selectionForeground: 0,
+  selectionBackground: 0xaaaaaa,
+  cursorShape: 1,
+  allowBold: true,
+  monospace: true,
+  blink: true
+};
+
+function feed(text: string): void {
+  engine.feed(id, engine.utf8(text));
+}
+
+function expect(what: string, actual: unknown, expected: unknown): void {
+  const a = JSON.stringify(actual);
+  const b = JSON.stringify(expected);
+  if (a !== b) {
+    throw new Error(`${what}: ${a} instead of ${b}`);
+  }
+}
+
+/** Every drawn text with its color. */
+function texts(changes: Partial<engine.PaintOptions>): unknown[] {
+  const commands = engine.paint(id, { ...options, ...changes }) ?? [];
+  return commands.filter((item) => item.length === 9).map((item) => [item[8], item[5]]);
+}
+
+export function main() {
+  engine.colors(id, 0xcccccc, 0x000000, false);
+  feed("\x1b[?25l\x1b[1mab\x1b[31mcd\x1b[0;31mef\x1b[0;5mgh\x1b[0mij\r\n");
+  const red = texts({ full: true })[1] as [string, number];
+  const bright = texts({ full: true, boldIsBright: true })[1] as [string, number];
+  expect("bold keeps red", red[0], "cd");
+  expect("bold brightens red", bright[0] === "cd" && bright[1] !== red[1], true);
+  const colored = texts({ full: true, boldColor: 0x123456 });
+  expect("bold default text", colored[0], ["ab", 0x123456]);
+  expect("bold red", colored[1], red);
+  expect("normal red", colored[2], ["ef", red[1]]);
+  expect("blinking text", colored.slice(3), [
+    ["g", 0xcccccc],
+    ["h", 0xcccccc],
+    ["ij", 0xcccccc]
+  ]);
+
+  // Only the rows with blinking text change with it.
+  feed("still");
+  texts({});
+  expect("nothing to draw", engine.paint(id, options), null);
+  const hidden = texts({ textVisible: false });
+  expect("hidden text", [hidden.length, hidden[3]], [4, ["ij", 0xcccccc]]);
+  expect("still hidden", engine.paint(id, { ...options, textVisible: false }), null);
+  expect("shown again", texts({}).length, 6);
+
+  // The cursor can have a text color of its own.
+  feed("\x1b[?25h\x1b[H");
+  expect("cursor text", texts({ cursorForeground: 0x00ff00 })[0], ["a", 0x00ff00]);
+  expect("inverse cursor", texts({ full: true })[0], ["a", 0]);
+
+  // Chosen marks belong to a word for a double-click, but not for whole word search.
+  feed("\x1b[2J\x1b[Hsee ~/a-b/c.txt:12 \u{1d11e}x");
+  function word(column: number): string {
+    engine.select(id, 0, column, 6);
+    return engine.selection(id);
+  }
+  expect("plain word", word(6), "a");
+  engine.textRules(id, "-./~\u{1d11e}", true);
+  expect("path", word(6), "~/a-b/c.txt");
+  expect("number", word(16), "12");
+  expect("wide mark", word(20), "\u{1d11e}x");
+  expect(
+    "whole word",
+    engine.search(id, "a", -1, { wholeWord: true, restart: true }),
+    1
+  );
+
+  // Lines on the screen wrap again at a new width, unless that is off.
+  function widths(rewrap: boolean): string[] {
+    feed("\x1b[2J\x1b[Habcdefghij");
+    engine.textRules(id, "", rewrap);
+    engine.resize(id, 4, 6);
+    engine.resize(id, 4, 24);
+    const lines = engine.snapshot(id)?.lines ?? [];
+    return lines
+      .slice(0, 2)
+      .map((line) =>
+        line
+          .map((cell) => cell.chars.map((c) => String.fromCodePoint(c)).join(""))
+          .join("")
+      );
+  }
+  expect("rewrapped", widths(true), ["abcdefghij", ""]);
+  expect("cut", widths(false), ["abcdef", ""]);
+  engine.close(id);
+  print("terminal appearance passed");
+}

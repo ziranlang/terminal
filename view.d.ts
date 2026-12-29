@@ -7,6 +7,7 @@ export interface TerminalViewProps {
   role?: string;
   "aria-label"?: string;
   blink?: boolean | (() => boolean);
+  textVisible?: boolean | (() => boolean);
   interactive?: boolean;
   poll?: boolean;
   onTitleChange?: (arg0: string) => void;

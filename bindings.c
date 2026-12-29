@@ -12,8 +12,7 @@ typedef struct {
   ZxRuntime *runtime;
   GPtrArray *sessions;
   int base, next_image, next_session;
-  cairo_surface_t *backdrop;
-  int opacity;
+  Backdrop backdrop;
 } Pool;
 
 static void release_terminal(void *term) {
@@ -36,8 +35,8 @@ static void dispose(void *data) {
   Pool *pool = data;
   zx_image_provider_close(pool->runtime, pool);
   g_ptr_array_unref(pool->sessions);
-  if (pool->backdrop) {
-    cairo_surface_destroy(pool->backdrop);
+  if (pool->backdrop.image) {
+    cairo_surface_destroy(pool->backdrop.image);
   }
   g_free(pool);
 }
@@ -131,7 +130,7 @@ static ZxValue create(ZxRuntime *r) {
   Pool *pool = g_new0(Pool, 1);
   pool->runtime = r;
   pool->sessions = g_ptr_array_new_with_free_func(release_terminal);
-  pool->opacity = 100;
+  pool->backdrop.opacity = 100;
   pool->base = zx_image_provider(r, image_load, NULL, pool);
   return zx_userdata(r, &pool_class, pool, zx_object(r, NULL, NULL, 0));
 }
@@ -155,16 +154,27 @@ static void set_backdrop(const ZxValue *args, size_t count) {
       args[1].type == ZX_NULL
           ? NULL
           : zx_check_userdata(args, count, 1, &backdrop_class, "terminal backdrop");
-  if (image != pool->backdrop || opacity != pool->opacity) {
-    if (image) {
-      cairo_surface_reference(image);
+  static const char *const styles[] = {"filled", "tiled", "centered", "scaled",
+                                       "stretched"};
+  int style = FILLED;
+  if (count > 3 && args[3].type == ZX_STRING) {
+    char *name = zx_to_utf8(pool->runtime, args[3]);
+    while (style < STRETCHED && strcmp(styles[style], name)) {
+      style++;
     }
-    if (pool->backdrop) {
-      cairo_surface_destroy(pool->backdrop);
+    bool known = !strcmp(styles[style], name);
+    free(name);
+    if (!known) {
+      zx_error("unknown terminal backdrop style");
     }
-    pool->backdrop = image;
-    pool->opacity = opacity;
   }
+  if (image) {
+    cairo_surface_reference(image);
+  }
+  if (pool->backdrop.image) {
+    cairo_surface_destroy(pool->backdrop.image);
+  }
+  pool->backdrop = (Backdrop){image, opacity, style};
 }
 
 static ZxValue open_session(ZxRuntime *r, const ZxValue *args, size_t count) {
@@ -242,6 +252,8 @@ static ZxValue profile(ZxRuntime *r, Terminal *term, const ZxValue *args,
     }
   }
   (void)number(args, count, 8, 1, 3);
+  term->width_scale = number(args, count, 9, 100, 200);
+  term->height_scale = number(args, count, 10, 100, 200);
   terminal_measure(term);
   return zx_boolean(true);
 }
@@ -255,7 +267,7 @@ static ZxValue frame(ZxRuntime *r, Pool *pool, Terminal *term, const ZxValue *ar
   int height = number(args, count, 1, 1, 4096);
   term->width = width;
   term->height = height;
-  if (terminal_draw(term, pool->backdrop, pool->opacity, r, args[2])) {
+  if (terminal_draw(term, &pool->backdrop, r, args[2])) {
     if (pool->next_image >= ZX_IMAGE_SPAN - 1) {
       pool->next_image = 0;
     }
@@ -577,7 +589,9 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   case TERMINAL_MEASURE: {
     char *font = zx_check_string(r, args, count, 0, NULL, "terminal.measure");
     Terminal metrics = {.font = terminal_font(font),
-                        .font_size = number(args, count, 1, 8, 72)};
+                        .font_size = number(args, count, 1, 8, 72),
+                        .width_scale = number(args, count, 2, 100, 200),
+                        .height_scale = number(args, count, 3, 100, 200)};
     free(font);
     if (!metrics.font) {
       return zx_null();

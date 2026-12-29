@@ -16,7 +16,10 @@ static void zx_module_init(void) {
       "cellWidth: number; cellHeight: number; cursor: number; "
       "selectionForeground: number; selectionBackground: number; cursorShape: "
       "number; allowBold: boolean; monospace: boolean; blink: boolean; full?: "
-      "boolean; scrollbar?: boolean; }\n"
+      "boolean; scrollbar?: boolean; boldColor?: number; boldIsBright?: boolean; "
+      "cursorForeground?: number; textVisible?: boolean; }\n"
+      "export declare const textRules: (id: number, wordCharacters: string, rewrap: "
+      "boolean) => boolean;\n"
       "export type PaintCommand = (number | boolean | string)[];\n"
       "export declare const create: (rows: number, columns: number, history: "
       "number) => number;\n"
@@ -83,6 +86,7 @@ static void zx_module_init(void) {
   zxv_export("key", zxv_import("./vt.c", "terminal_engine_key"));
   zxv_export("paste", zxv_import("./vt.c", "terminal_engine_paste"));
   zxv_export("setEncoding", zxv_import("./vt.c", "terminal_engine_encoding"));
+  zxv_export("textRules", zxv_import("./vt.c", "terminal_engine_text_rules"));
   zxv_export("save", zxv_import("./vt.c", "terminal_engine_save"));
   zxv_export("load", zxv_import("./vt.c", "terminal_engine_load"));
   zxv_export("scroll", zxv_import("./vt.c", "terminal_engine_scroll"));

@@ -167,9 +167,10 @@ zx_value terminal_request_backdrop(zx_value path) {
   return zxv_equal(result, zxv_undefined()) ? zxv_null() : result;
 }
 
-void terminal_set_backdrop(zx_value pool, zx_value image, zx_value opacity) {
-  zx_value args[] = {host_pool(pool), image, opacity};
-  request(TERMINAL_SET_BACKDROP, args, 3);
+void terminal_set_backdrop(zx_value pool, zx_value image, zx_value opacity,
+                           zx_value style) {
+  zx_value args[] = {host_pool(pool), image, opacity, style};
+  request(TERMINAL_SET_BACKDROP, args, 4);
   zx_value sessions = property(pool, "sessions");
   for (size_t i = 0; i < zxv_length(sessions); i++) {
     zx_value entry = zxv_get(sessions, zxv_number(i));
@@ -195,9 +196,17 @@ zx_value terminal_write_session(zx_value contents) {
   return true_result(request(TERMINAL_SESSION_WRITE, &contents, 1));
 }
 
-zx_value terminal_measure_font(zx_value font, zx_value size) {
-  zx_value args[] = {font, size};
-  zx_value result = request(TERMINAL_MEASURE, args, 2);
+// Cells can be up to twice as large as the font asks for.
+static zx_value cell_percent(zx_value scale) {
+  double value = zxv_is_number(scale) ? zxv_as_number(scale) : 1;
+  value = value >= 1 && value <= 2 ? value : value > 2 ? 2 : 1;
+  return zxv_number((int)(value * 100 + 0.5));
+}
+
+zx_value terminal_measure_font(zx_value font, zx_value size, zx_value width,
+                               zx_value height) {
+  zx_value args[] = {font, size, cell_percent(width), cell_percent(height)};
+  zx_value result = request(TERMINAL_MEASURE, args, 4);
   return zxv_equal(result, zxv_undefined()) ? zxv_null() : result;
 }
 
@@ -539,8 +548,8 @@ zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
       property(settings, "selectionForeground"),
       property(settings, "selectionBackground"),
       property(settings, "cursorShape"),
-      property(settings, "allowBold"),
-      true_result(property(settings, "ambiguousWidthWide")),
+      cell_percent(property(settings, "cellWidthScale")),
+      cell_percent(property(settings, "cellHeightScale")),
   };
   zx_value entry = record(pool, id);
   if (zxv_equal(entry, zxv_null())) {
@@ -558,18 +567,23 @@ zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
   }
   int engine = engine_id(entry);
   if (!zxv_truth(terminal_engine_history(engine, (int)zxv_as_number(values[2]))) ||
-      !zxv_truth(terminal_engine_colors(engine, (unsigned)zxv_as_number(values[3]),
-                                        (unsigned)zxv_as_number(values[4]),
-                                        values[10]))) {
+      !zxv_truth(terminal_engine_colors(
+          engine, (unsigned)zxv_as_number(values[3]),
+          (unsigned)zxv_as_number(values[4]),
+          true_result(property(settings, "ambiguousWidthWide"))))) {
     return zxv_boolean(0);
   }
+  terminal_engine_text_rules(
+      engine, property(settings, "wordCharacters"),
+      zxv_boolean(!zxv_equal(property(settings, "rewrap"), zxv_boolean(0))));
   zx_value metrics = transport(pool, id, TERMINAL_IO_MEASURE, NULL, 0);
   field(entry, "cellWidth", zxv_get(metrics, zxv_number(0)));
   field(entry, "cellHeight", zxv_get(metrics, zxv_number(1)));
   zx_value paint = zxv_object();
-  const char *names[] = {"cursor", "selectionForeground", "selectionBackground",
-                         "cursorShape", "allowBold"};
-  for (int i = 0; i < 5; i++) {
+  const char *names[] = {"cursor",      "selectionForeground", "selectionBackground",
+                         "cursorShape", "allowBold",           "boldIsBright",
+                         "boldColor",   "cursorForeground"};
+  for (int i = 0; i < 8; i++) {
     field(paint, names[i], property(settings, names[i]));
   }
   field(paint, "cellWidth", zxv_get(metrics, zxv_number(0)));
@@ -590,7 +604,8 @@ zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
 }
 
 zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value height,
-                        zx_value blink) {
+                        zx_value blink, zx_value text_visible) {
+  text_visible = zxv_boolean(!zxv_equal(text_visible, zxv_boolean(0)));
   zx_value entry = record(pool, id);
   if (zxv_equal(entry, zxv_null()) || !numeric(entry, "cellWidth") ||
       !numeric(entry, "cellHeight")) {
@@ -605,7 +620,8 @@ zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value hei
   if (!zxv_truth(property(entry, "redraw")) &&
       zxv_equal(width, property(entry, "width")) &&
       zxv_equal(height, property(entry, "height"))) {
-    if (!terminal_engine_dirty(engine) && zxv_equal(blink, property(entry, "blink"))) {
+    if (!terminal_engine_dirty(engine) && zxv_equal(blink, property(entry, "blink")) &&
+        zxv_equal(text_visible, property(entry, "textVisible"))) {
       return property(entry, "image");
     }
     // During sustained output, combine adjacent reads into one drawing. Keep
@@ -631,11 +647,13 @@ zx_value terminal_frame(zx_value pool, zx_value id, zx_value width, zx_value hei
   field(paint, "width", width);
   field(paint, "height", height);
   field(paint, "blink", blink);
+  field(paint, "textVisible", text_visible);
   field(paint, "full", property(entry, "redraw"));
   zx_value commands = terminal_engine_paint(engine, paint);
   field(entry, "width", width);
   field(entry, "height", height);
   field(entry, "blink", blink);
+  field(entry, "textVisible", text_visible);
   if (zxv_equal(commands, zxv_null())) {
     if (zxv_truth(property(terminal_engine_info(engine), "failed"))) {
       zxv_throw(zxv_string("Terminal engine could not prepare a drawing frame"));

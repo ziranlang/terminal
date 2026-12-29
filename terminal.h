@@ -23,6 +23,8 @@ typedef struct {
   bool monospace;
   uint32_t background;
   int image, width, height, cell_width, cell_height, font_size;
+  int width_scale, height_scale; /* Cell size in percent of the font's own. */
+  int pad_x, pad_y;              /* Keeps the text centered in larger cells. */
   char *font;
   unsigned char *pixels;
   size_t pixels_length;
@@ -39,8 +41,17 @@ void terminal_resize(Terminal *, int rows, int columns);
 void terminal_queue(Terminal *, const char *, size_t);
 char *terminal_cwd(Terminal *);
 cairo_surface_t *terminal_load_backdrop(const char *path);
-bool terminal_draw(Terminal *, cairo_surface_t *backdrop, int opacity, ZxRuntime *,
-                   ZxValue commands);
+
+/* How an image covers the terminal, in the order of BACKDROP_STYLES. */
+typedef enum { FILLED, TILED, CENTERED, SCALED, STRETCHED } BackdropStyle;
+
+typedef struct {
+  cairo_surface_t *image;
+  int opacity;
+  BackdropStyle style;
+} Backdrop;
+
+bool terminal_draw(Terminal *, const Backdrop *, ZxRuntime *, ZxValue commands);
 void terminal_measure(Terminal *);
 char *terminal_font(const char *name);
 

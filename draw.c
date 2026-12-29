@@ -17,11 +17,14 @@ void terminal_measure(Terminal *term) {
   pango_font_description_set_family(font, term->font);
   pango_font_description_set_absolute_size(font, term->font_size * PANGO_SCALE);
   PangoFontMetrics *metrics = pango_context_get_metrics(context, font, NULL);
-  term->cell_width =
+  int width =
       MAX(1, PANGO_PIXELS(pango_font_metrics_get_approximate_digit_width(metrics)));
-  term->cell_height =
-      MAX(1, PANGO_PIXELS_CEIL(pango_font_metrics_get_ascent(metrics) +
-                               pango_font_metrics_get_descent(metrics)));
+  int height = MAX(1, PANGO_PIXELS_CEIL(pango_font_metrics_get_ascent(metrics) +
+                                        pango_font_metrics_get_descent(metrics)));
+  term->cell_width = (width * term->width_scale + 50) / 100;
+  term->cell_height = (height * term->height_scale + 50) / 100;
+  term->pad_x = (term->cell_width - width) / 2;
+  term->pad_y = (term->cell_height - height) / 2;
   FcPattern *request = FcPatternCreate();
   FcPatternAddString(request, FC_FAMILY, (const FcChar8 *)term->font);
   FcConfigSubstitute(NULL, request, FcMatchPattern);
@@ -29,8 +32,10 @@ void terminal_measure(Terminal *term) {
   FcResult result;
   FcPattern *match = FcFontMatch(NULL, request, &result);
   int spacing = 0;
+  // A run of text keeps the font's own spacing, so wider cells are drawn singly.
   term->monospace =
-      match && FcPatternGetInteger(match, FC_SPACING, 0, &spacing) == FcResultMatch &&
+      term->cell_width == width && match &&
+      FcPatternGetInteger(match, FC_SPACING, 0, &spacing) == FcResultMatch &&
       (spacing == FC_MONO || spacing == FC_CHARCELL);
   if (match) {
     FcPatternDestroy(match);
@@ -151,28 +156,42 @@ cairo_surface_t *terminal_load_backdrop(const char *name) {
   return surface;
 }
 
-static void paint_backdrop(cairo_t *cr, Terminal *term, cairo_surface_t *backdrop,
-                           int opacity) {
-  if (opacity == 100) {
+static void paint_backdrop(cairo_t *cr, Terminal *term, const Backdrop *backdrop) {
+  if (backdrop->opacity == 100) {
     zr_surface_rect(cr, term->background, 1, 0, 0, term->width, term->height);
     return;
   }
-  zr_surface_rect(cr, 0x101010, 1, 0, 0, term->width, term->height);
-  if (backdrop) {
-    int width = cairo_image_surface_get_width(backdrop);
-    int height = cairo_image_surface_get_height(backdrop);
-    double scale = MAX((double)term->width / width, (double)term->height / height);
+  // An image that leaves a border shows the terminal's own color there.
+  zr_surface_rect(cr, backdrop->image ? term->background : 0x101010, 1, 0, 0,
+                  term->width, term->height);
+  if (backdrop->image) {
+    int width = cairo_image_surface_get_width(backdrop->image);
+    int height = cairo_image_surface_get_height(backdrop->image);
+    double across = (double)term->width / width, down = (double)term->height / height;
+    BackdropStyle style = backdrop->style;
+    if (style == FILLED) {
+      across = down = MAX(across, down);
+    } else if (style == SCALED) {
+      across = down = MIN(across, down);
+    } else if (style != STRETCHED) {
+      across = down = 1;
+    }
     cairo_save(cr);
-    cairo_translate(cr, (term->width - width * scale) / 2,
-                    (term->height - height * scale) / 2);
-    cairo_scale(cr, scale, scale);
-    cairo_set_source_surface(cr, backdrop, 0, 0);
-    cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+    if (style != TILED) {
+      cairo_translate(cr, (term->width - width * across) / 2,
+                      (term->height - height * down) / 2);
+      cairo_scale(cr, across, down);
+      cairo_rectangle(cr, 0, 0, width, height);
+      cairo_clip(cr);
+    }
+    cairo_set_source_surface(cr, backdrop->image, 0, 0);
+    cairo_pattern_set_extend(cairo_get_source(cr),
+                             style == TILED ? CAIRO_EXTEND_REPEAT : CAIRO_EXTEND_PAD);
     cairo_paint(cr);
     cairo_restore(cr);
   }
   zr_surface_color(cr, term->background, 1);
-  cairo_paint_with_alpha(cr, opacity / 100.0);
+  cairo_paint_with_alpha(cr, backdrop->opacity / 100.0);
 }
 
 /* Executes generic pixel clips, fills and Unicode text. Cell widths, damage,
@@ -186,8 +205,8 @@ static int command_integer(const ZxValue *args, size_t count, size_t index, int 
   return (int)value;
 }
 
-bool terminal_draw(Terminal *term, cairo_surface_t *backdrop, int opacity,
-                   ZxRuntime *runtime, ZxValue commands) {
+bool terminal_draw(Terminal *term, const Backdrop *backdrop, ZxRuntime *runtime,
+                   ZxValue commands) {
   int width = term->width, height = term->height;
   if (width < 1 || height < 1 || commands.type != ZX_ARRAY ||
       commands.heap->length > 6 * TERMINAL_MAX_ROWS * 1024 + TERMINAL_MAX_ROWS + 2) {
@@ -230,7 +249,7 @@ bool terminal_draw(Terminal *term, cairo_surface_t *backdrop, int opacity,
     cairo_rectangle(draw, x, y, w, h);
     cairo_clip(draw);
     if (operation == TERMINAL_PAINT_BACKGROUND) {
-      paint_backdrop(draw, term, backdrop, opacity);
+      paint_backdrop(draw, term, backdrop);
     } else {
       unsigned color = command_integer(args, count, 5, 0, 0xffffff);
       if (operation == TERMINAL_PAINT_RECT) {
@@ -249,7 +268,9 @@ bool terminal_draw(Terminal *term, cairo_surface_t *backdrop, int opacity,
         zr_surface_text_font(&text, term->font, term->font_size, weight,
                              zx_truth(args[7]));
         pango_layout_set_text(text.layout, value, (int)length);
-        zr_surface_text_show(draw, &text, x, y, color, 1);
+        int cells = w > term->cell_width ? w / term->cell_width : 1;
+        zr_surface_text_show(draw, &text, x + cells * term->pad_x, y + term->pad_y,
+                             color, 1);
         free(value);
       }
     }

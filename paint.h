@@ -7,6 +7,8 @@ typedef struct {
   uint32_t cursor, selection_fg, selection_bg;
   bool blink, bold, monospace;
   int text_x;
+  int bold_color, cursor_text; /* Negative without a color of their own. */
+  bool bold_bright, blink_text;
 } TerminalPaint;
 
 static int paint_number(zx_value options, const char *name, int low, int high) {
@@ -48,11 +50,28 @@ static bool paint_cursor(Engine *engine, int row, int column, bool blink) {
          engine->cursor.col == column;
 }
 
+/* The displayed text color. KNOWN is the result for palette entry INDEX. */
+static unsigned paint_foreground(Engine *engine, const TerminalPaint *paint,
+                                 const VTermScreenCell *cell, int index,
+                                 unsigned known) {
+  VTermColor color = cell->fg;
+  if (cell->attrs.bold && VTERM_COLOR_IS_DEFAULT_FG(&color) && paint->bold_color >= 0) {
+    return (unsigned)paint->bold_color;
+  }
+  if (cell->attrs.bold && paint->bold_bright && VTERM_COLOR_IS_INDEXED(&color) &&
+      color.indexed.idx < 8 && color.indexed.idx != index) {
+    color.indexed.idx += 8;
+    return rgb(engine, &color);
+  }
+  return resolve_rgb(engine, &color, index, known);
+}
+
 static bool paint_plain(const VTermScreenCell *cell, int column, int cursor) {
   uint32_t code = cell->chars[0];
   return code >= 32 && code <= 126 && column != cursor && cell->width == 1 &&
          !cell->chars[1] && !cell->hyperlink && !cell->attrs.reverse &&
-         !cell->attrs.conceal && !cell->attrs.underline && !cell->attrs.strike;
+         !cell->attrs.conceal && !cell->attrs.underline && !cell->attrs.strike &&
+         !cell->attrs.blink;
 }
 
 static int paint_run(Engine *engine, const TerminalPaint *paint,
@@ -62,7 +81,8 @@ static int paint_run(Engine *engine, const TerminalPaint *paint,
   if (!paint->monospace || !paint_plain(first, column, cursor)) {
     return 0;
   }
-  unsigned fg = rgb(engine, &first->fg), bg = rgb(engine, &first->bg);
+  unsigned fg = paint_foreground(engine, paint, first, -1, 0);
+  unsigned bg = rgb(engine, &first->bg);
   // Resolve a repeated palette index once per run. Other indices and direct
   // colors can still join the run when their displayed colors agree.
   int fg_index = VTERM_COLOR_IS_INDEXED(&first->fg) ? first->fg.indexed.idx : -1;
@@ -79,7 +99,7 @@ static int paint_run(Engine *engine, const TerminalPaint *paint,
     if (!paint_plain(cell, col, cursor) || cell->attrs.bold != bold ||
         cell->attrs.italic != italic ||
         VTERM_COLOR_IS_DEFAULT_BG(&cell->bg) != default_bg ||
-        resolve_rgb(engine, &cell->fg, fg_index, fg) != fg ||
+        paint_foreground(engine, paint, cell, fg_index, fg) != fg ||
         resolve_rgb(engine, &cell->bg, bg_index, bg) != bg) {
       break;
     }
@@ -112,7 +132,8 @@ static void paint_cell(Engine *engine, const TerminalPaint *paint,
   }
   int x = paint->text_x + column * paint->cw, y = 4 + row * paint->ch;
   int width = paint->cw * (cell->width > 0 ? cell->width : 1), height = paint->ch;
-  unsigned fg = cell->hyperlink ? 0x5a8fd8 : rgb(engine, &cell->fg);
+  unsigned fg =
+      cell->hyperlink ? 0x5a8fd8 : paint_foreground(engine, paint, cell, -1, 0);
   unsigned bg = rgb(engine, &cell->bg);
   bool opaque = !VTERM_COLOR_IS_DEFAULT_BG(&cell->bg);
   if (cell->attrs.reverse) {
@@ -131,25 +152,26 @@ static void paint_cell(Engine *engine, const TerminalPaint *paint,
   bool cursor = paint_cursor(engine, row, column, paint->blink);
   int shape = engine->cursor_shape ? engine->cursor_shape : paint->shape;
   if (cursor && shape == VTERM_PROP_CURSORSHAPE_BLOCK) {
-    fg = bg;
+    fg = paint->cursor_text < 0 ? bg : (unsigned)paint->cursor_text;
     bg = paint->cursor;
     opaque = true;
   }
   if (opaque) {
     paint_rect(commands, bg, x, y, width, height);
   }
-  if (cell->chars[0] && cell->chars[0] != ' ' && !cell->attrs.conceal) {
+  bool shown = !cell->attrs.conceal && (!cell->attrs.blink || paint->blink_text);
+  if (cell->chars[0] && cell->chars[0] != ' ' && shown) {
     paint_command(commands, TERMINAL_PAINT_TEXT, x, y, width, height, fg,
                   cell->attrs.bold && paint->bold ? 700 : 400, cell->attrs.italic,
                   cell_text(cell));
   }
-  if ((cell->attrs.underline || cell->hyperlink) && !cell->attrs.conceal) {
+  if ((cell->attrs.underline || cell->hyperlink) && shown) {
     paint_rect(commands, fg, x, y + height - 2, width, 1);
     if (cell->attrs.underline == VTERM_UNDERLINE_DOUBLE) {
       paint_rect(commands, fg, x, y + height - 4, width, 1);
     }
   }
-  if (cell->attrs.strike && !cell->attrs.conceal) {
+  if (cell->attrs.strike && shown) {
     paint_rect(commands, fg, x, y + height / 2, width, 1);
   }
   if (cursor && shape == VTERM_PROP_CURSORSHAPE_UNDERLINE) {
@@ -271,6 +293,27 @@ bool terminal_engine_track(int id, int x, int y, int mode, int button) {
   return true;
 }
 
+static bool row_blinks(const VTermScreenCell *cells, int columns) {
+  for (int col = 0; col < columns; col++) {
+    if (cells[col].attrs.blink) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Blinking text changes twice a second. Only its own rows are drawn again.
+static void damage_blinking(Engine *engine, VTermScreenCell *buffer) {
+  for (int row = 0; row < engine->rows; row++) {
+    const VTermScreenCell *cells = paint_row(engine, row - engine->offset, buffer);
+    if (cells && row_blinks(cells, engine->columns)) {
+      engine->dirty[row] = true;
+      engine->painted[row] = zxv_null();
+      engine->dirty_any = true;
+    }
+  }
+}
+
 zx_value terminal_engine_paint(int id, zx_value options) {
   Engine *engine = lookup(id);
   int width = paint_number(options, "width", 1, 4096);
@@ -305,35 +348,45 @@ zx_value terminal_engine_paint(int id, zx_value options) {
     engine->dragging_thumb = false;
     full = true;
   }
-  TerminalPaint paint = {width,
-                         height,
-                         cw,
-                         ch,
-                         shape,
-                         (unsigned)cursor,
-                         (unsigned)fg,
-                         (unsigned)bg,
-                         blink,
-                         zxv_truth(zxv_get(options, zxv_string("allowBold"))),
-                         zxv_truth(zxv_get(options, zxv_string("monospace"))),
-                         6 + (side < 0 ? TERMINAL_TRACK_WIDTH : 0)};
+  TerminalPaint paint = {
+      width,
+      height,
+      cw,
+      ch,
+      shape,
+      (unsigned)cursor,
+      (unsigned)fg,
+      (unsigned)bg,
+      blink,
+      zxv_truth(zxv_get(options, zxv_string("allowBold"))),
+      zxv_truth(zxv_get(options, zxv_string("monospace"))),
+      6 + (side < 0 ? TERMINAL_TRACK_WIDTH : 0),
+      paint_number(options, "boldColor", 0, 0xffffff),
+      paint_number(options, "cursorForeground", 0, 0xffffff),
+      zxv_truth(zxv_get(options, zxv_string("boldIsBright"))),
+      !zxv_equal(zxv_get(options, zxv_string("textVisible")), zxv_boolean(0))};
   if (engine->paint_bold != paint.bold || engine->paint_monospace != paint.monospace ||
       engine->paint_cw != cw || engine->paint_ch != ch) {
     full = true;
   }
+  VTermScreenCell *buffer = malloc((size_t)engine->columns * sizeof *buffer);
+  if (!buffer) {
+    engine->failed = true;
+    return zxv_null();
+  }
+  if (!full && paint.blink_text != engine->paint_blink_text) {
+    damage_blinking(engine, buffer);
+  }
   if (!full && !engine->dirty_any) {
+    free(buffer);
     engine->paint_blink = blink;
+    engine->paint_blink_text = paint.blink_text;
     return zxv_null();
   }
   zx_value commands = zxv_array();
   if (full) {
     paint_command(commands, TERMINAL_PAINT_BACKGROUND, 0, 0, width, height, 0, 0, false,
                   zxv_null());
-  }
-  VTermScreenCell *buffer = malloc((size_t)engine->columns * sizeof *buffer);
-  if (!buffer) {
-    engine->failed = true;
-    return zxv_null();
   }
   Point first_selected, last_selected;
   ordered(engine, &first_selected, &last_selected);
@@ -377,7 +430,8 @@ zx_value terminal_engine_paint(int id, zx_value options) {
           vterm_screen_get_cell(engine->screen, (VTermPos){row, 0}, &first) &&
           VTERM_COLOR_IS_DEFAULT_BG(&first.bg) && paint_plain(&first, 0, -1)) {
         paint_command(commands, TERMINAL_PAINT_TEXT, paint.text_x, 4 + row * ch,
-                      (int)zxv_length(line) * cw, ch, rgb(engine, &first.fg),
+                      (int)zxv_length(line) * cw, ch,
+                      paint_foreground(engine, &paint, &first, -1, 0),
                       first.attrs.bold && paint.bold ? 700 : 400, first.attrs.italic,
                       line);
         engine->dirty[row] = false;
@@ -429,7 +483,8 @@ zx_value terminal_engine_paint(int id, zx_value options) {
     if (full || !overlaps) {
       engine->painted[row] = zxv_null();
     }
-    if (reusable && zxv_length(commands) - first <= 16) {
+    if (reusable && zxv_length(commands) - first <= 16 &&
+        !row_blinks(cells, engine->columns)) {
       engine->painted[row] = zxv_array();
       copy_commands(engine->painted[row], commands, first, -row * ch);
     }
@@ -460,6 +515,7 @@ zx_value terminal_engine_paint(int id, zx_value options) {
   engine->paint_offset = engine->offset;
   engine->paint_history = engine->history_count;
   engine->paint_blink = blink;
+  engine->paint_blink_text = paint.blink_text;
   engine->dirty_any = false;
   return zxv_length(commands) ? commands : zxv_null();
 }
