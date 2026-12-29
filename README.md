@@ -197,11 +197,13 @@ session reports its exit status on Linux 6.15 or later, and 255 on older kernels
 eight palette colors in their bright variants, and `boldColor` colors other bold
 text. `cursorForeground` colors the text under a block cursor. `cellWidthScale` and
 `cellHeightScale`, from 1 to 2, add space around the characters. Pass both to
-`measure` as well. `wordCharacters` lists the marks that a double-click takes as part
+`measure` as well. Box-drawing, block and sextant characters fill their cells at every
+size, so frames and bars have no gaps. The font size can be a fraction of a pixel.
+`wordCharacters` lists the marks that a double-click takes as part
 of a word, and `rewrap: false` keeps lines as they are when the width changes.
 `hyperlinks: false` ignores the links that programs mark, and `detectUrls: false`
-finds no addresses in plain text. Blinking text follows `textVisible`, the last argument of `frame` and a property of
-`TerminalView`. `setBackdrop` accepts the image style `filled`, `tiled`, `centered`,
+finds no addresses in plain text. Blinking text follows `textVisible`, the last
+argument of `frame` and a property of `TerminalView`. `setBackdrop` accepts the image style `filled`, `tiled`, `centered`,
 `scaled` or `stretched`. With `transparent`, the opacity applies to the terminal's
 background color alone and the element shows what is behind it.
 
@@ -249,7 +251,7 @@ uses only the public entries.
 
 The value service is `terminal`; command IDs 0–8 and session identifiers are
 preserved. Transport command 9 carries `[9,pool,id,version,operation,args]`
-at version 3. Operations include bounded read (0), write (1), resize (2),
+at version 4. Operations include bounded read (0), write (1), resize (2),
 font metrics (3), changed-cell drawing (4) and clipboard read (5). Draw
 takes width, height and a batch of drawing commands. Measure reports whether
 the font has a fixed pitch. Unknown versions,

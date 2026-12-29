@@ -109,6 +109,47 @@ export function main() {
   expect("all links", links(true, true), ["https://a.example/", "https://b.example"]);
   expect("marked links", links(true, false), ["https://a.example/", null]);
   expect("plain links", links(false, true), [null, "https://b.example"]);
+
+  // Box and block characters are rectangles that reach the edges of their cell.
+  function shapes(text: string, changes: Partial<engine.PaintOptions> = {}): unknown[] {
+    feed(`\x1b[2J\x1b[H\x1b[?25l${text}`);
+    const commands = engine.paint(id, { ...options, ...changes, full: true }) ?? [];
+    return commands
+      .filter((item) => item.length === 7)
+      .map(([, x, y, width, height, , opacity]) => [
+        Number(x) - 6,
+        Number(y) - 4,
+        width,
+        height,
+        opacity
+      ]);
+  }
+  expect("light line", shapes("─"), [
+    [0, 9, 5, 2, 255],
+    [5, 9, 5, 2, 255]
+  ]);
+  expect(
+    "wide cells keep the line of the font",
+    shapes("│", { cellWidth: 20, fontWidth: 10 }),
+    [
+      [9, 0, 2, 10, 255],
+      [9, 10, 2, 10, 255]
+    ]
+  );
+  expect("double corner", shapes("╗"), [
+    [0, 7, 8, 2, 255],
+    [0, 11, 4, 2, 255],
+    [2, 11, 2, 9, 255],
+    [6, 7, 2, 13, 255]
+  ]);
+  expect("blocks", shapes("▄▌░▚"), [
+    [0, 10, 10, 10, 255],
+    [10, 0, 5, 20, 255],
+    [20, 0, 10, 20, 64],
+    [30, 0, 5, 10, 255],
+    [35, 10, 5, 10, 255]
+  ]);
+  expect("box text", texts({ full: true }), []);
   engine.close(id);
   print("terminal appearance passed");
 }

@@ -19,10 +19,12 @@ void terminal_measure(Terminal *term) {
   PangoFontMetrics *metrics = pango_context_get_metrics(context, font, NULL);
   int width =
       MAX(1, PANGO_PIXELS(pango_font_metrics_get_approximate_digit_width(metrics)));
-  int height = MAX(1, PANGO_PIXELS_CEIL(pango_font_metrics_get_ascent(metrics) +
-                                        pango_font_metrics_get_descent(metrics)));
-  term->cell_width = (width * term->width_scale + 50) / 100;
-  term->cell_height = (height * term->height_scale + 50) / 100;
+  // Each part is a whole number of pixels, so every baseline is sharp.
+  int height = MAX(1, PANGO_PIXELS_CEIL(pango_font_metrics_get_ascent(metrics)) +
+                          PANGO_PIXELS_CEIL(pango_font_metrics_get_descent(metrics)));
+  term->font_width = width;
+  term->cell_width = width * term->width_scale / 100;
+  term->cell_height = height * term->height_scale / 100;
   term->pad_x = (term->cell_width - width) / 2;
   term->pad_y = (term->cell_height - height) / 2;
   FcPattern *request = FcPatternCreate();
@@ -245,7 +247,7 @@ bool terminal_draw(Terminal *term, const Backdrop *backdrop, ZxRuntime *runtime,
     int operation =
         command_integer(args, count, 0, TERMINAL_PAINT_BACKGROUND, TERMINAL_PAINT_TEXT);
     size_t expected = operation == TERMINAL_PAINT_TEXT   ? 9
-                      : operation == TERMINAL_PAINT_RECT ? 6
+                      : operation == TERMINAL_PAINT_RECT ? 7
                                                          : 5;
     if (count != expected) {
       zx_error("invalid terminal drawing command length");
@@ -262,7 +264,8 @@ bool terminal_draw(Terminal *term, const Backdrop *backdrop, ZxRuntime *runtime,
     } else {
       unsigned color = command_integer(args, count, 5, 0, 0xffffff);
       if (operation == TERMINAL_PAINT_RECT) {
-        zr_surface_rect(draw, color, 1, x, y, w, h);
+        int opacity = command_integer(args, count, 6, 0, 255);
+        zr_surface_rect(draw, color, opacity / 255.0, x, y, w, h);
       } else {
         int weight = command_integer(args, count, 6, 100, 900);
         if (args[7].type != ZX_BOOLEAN) {

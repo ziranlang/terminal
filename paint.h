@@ -9,6 +9,7 @@ typedef struct {
   int text_x;
   int bold_color, cursor_text; /* Negative without a color of their own. */
   bool bold_bright, blink_text;
+  int line; /* The thickness of light box lines. */
 } TerminalPaint;
 
 static int paint_number(zx_value options, const char *name, int low, int high) {
@@ -20,14 +21,13 @@ static int paint_number(zx_value options, const char *name, int low, int high) {
              : -1;
 }
 
+/* DETAIL is the weight of a text or the opacity of a rectangle. */
 static void paint_command(zx_value commands, TerminalPaintOperation operation, int x,
-                          int y, int width, int height, unsigned color, int weight,
+                          int y, int width, int height, unsigned color, int detail,
                           bool italic, zx_value text) {
   zx_value command = zxv_array();
-  int values[] = {operation, x, y, width, height, (int)color, weight};
-  int count = operation == TERMINAL_PAINT_TEXT   ? 7
-              : operation == TERMINAL_PAINT_RECT ? 6
-                                                 : 5;
+  int values[] = {operation, x, y, width, height, (int)color, detail};
+  int count = operation == TERMINAL_PAINT_BACKGROUND ? 5 : 7;
   for (int i = 0; i < count; i++) {
     zxv_set(command, zxv_number(i), zxv_number(values[i]));
   }
@@ -40,9 +40,11 @@ static void paint_command(zx_value commands, TerminalPaintOperation operation, i
 
 static void paint_rect(zx_value commands, unsigned color, int x, int y, int width,
                        int height) {
-  paint_command(commands, TERMINAL_PAINT_RECT, x, y, width, height, color, 0, false,
+  paint_command(commands, TERMINAL_PAINT_RECT, x, y, width, height, color, 255, false,
                 zxv_null());
 }
+
+#include "boxes.h"
 
 static bool paint_cursor(Engine *engine, int row, int column, bool blink) {
   return !engine->offset && engine->cursor_visible &&
@@ -160,7 +162,9 @@ static void paint_cell(Engine *engine, const TerminalPaint *paint,
     paint_rect(commands, bg, x, y, width, height);
   }
   bool shown = !cell->attrs.conceal && (!cell->attrs.blink || paint->blink_text);
-  if (cell->chars[0] && cell->chars[0] != ' ' && shown) {
+  if (cell->chars[0] && cell->chars[0] != ' ' && shown &&
+      (cell->chars[1] ||
+       !paint_box(commands, cell->chars[0], fg, x, y, width, height, paint->line))) {
     paint_command(commands, TERMINAL_PAINT_TEXT, x, y, width, height, fg,
                   cell->attrs.bold && paint->bold ? 700 : 400, cell->attrs.italic,
                   cell_text(cell));
@@ -364,7 +368,12 @@ zx_value terminal_engine_paint(int id, zx_value options) {
       paint_number(options, "boldColor", 0, 0xffffff),
       paint_number(options, "cursorForeground", 0, 0xffffff),
       zxv_truth(zxv_get(options, zxv_string("boldIsBright"))),
-      !zxv_equal(zxv_get(options, zxv_string("textVisible")), zxv_boolean(0))};
+      !zxv_equal(zxv_get(options, zxv_string("textVisible")), zxv_boolean(0)),
+      0};
+  // Wider cells keep the lines of their font.
+  int font = paint_number(options, "fontWidth", 1, 4096);
+  font = font < 0 ? cw : font;
+  paint.line = font / 5 > 1 ? font / 5 : 1;
   if (engine->paint_bold != paint.bold || engine->paint_monospace != paint.monospace ||
       engine->paint_cw != cw || engine->paint_ch != ch) {
     full = true;

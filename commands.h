@@ -44,13 +44,14 @@ typedef enum {
   TERMINAL_IO_CLIPBOARD
 } TerminalTransportOperation;
 
-#define TERMINAL_TRANSPORT_VERSION 3
+#define TERMINAL_TRANSPORT_VERSION 4
 #define TERMINAL_TRANSFER_LIMIT 65536
 
 /* A bounded frame crosses the provider once. Each command starts with its
- * operation and pixel clip x/y/width/height. Fills add RGB; text adds RGB,
- * numeric font weight, italic and a Unicode string. Background restores the
- * configured image/color in that clip. No terminal state crosses this ABI. */
+ * operation and pixel clip x/y/width/height. Fills add RGB and an
+ * opacity from 0 to 255; text adds RGB, numeric font weight, italic and a Unicode
+ * string. Background restores the configured image/color in that clip. No terminal
+ * state crosses this ABI. */
 typedef enum {
   TERMINAL_PAINT_BACKGROUND,
   TERMINAL_PAINT_RECT,

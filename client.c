@@ -588,6 +588,7 @@ zx_value terminal_profile(zx_value pool, zx_value id, zx_value settings) {
   }
   field(paint, "cellWidth", zxv_get(metrics, zxv_number(0)));
   field(paint, "cellHeight", zxv_get(metrics, zxv_number(1)));
+  field(paint, "fontWidth", zxv_get(metrics, zxv_number(3)));
   zx_value bar = property(settings, "scrollbar");
   bool left = zxv_equal(bar, zxv_string("left"));
   bool visible = !zxv_equal(bar, zxv_string("hidden"));

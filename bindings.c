@@ -106,6 +106,11 @@ static int number(const ZxValue *args, size_t count, size_t index, int low, int 
   return isfinite(value) ? (int)CLAMP(value, low, high) : low;
 }
 
+static double font_size(const ZxValue *args, size_t count, size_t index) {
+  double value = zx_check_number(args, count, index, "terminal font size");
+  return value >= 8 && value <= 72 ? value : value > 72 ? 72 : 8;
+}
+
 static int exact_integer(const ZxValue *args, size_t count, size_t index, int low,
                          int high) {
   double value = zx_check_number(args, count, index, "terminal protocol integer");
@@ -242,7 +247,7 @@ static ZxValue profile(ZxRuntime *r, Terminal *term, const ZxValue *args,
   }
   g_free(term->font);
   term->font = font;
-  term->font_size = number(args, count, 1, 8, 72);
+  term->font_size = font_size(args, count, 1);
 
   // Validate the shared profile, but only keep the background for rasterization.
   for (size_t i = 3; i <= 7; i++) {
@@ -550,6 +555,7 @@ static ZxValue transport(ZxRuntime *r, const ZxValue *args, size_t count) {
     zx_set(r, result, zx_number(0), zx_number(term->cell_width));
     zx_set(r, result, zx_number(1), zx_number(term->cell_height));
     zx_set(r, result, zx_number(2), zx_boolean(term->monospace));
+    zx_set(r, result, zx_number(3), zx_number(term->font_width));
     return result;
   }
   case TERMINAL_IO_DRAW: {
@@ -589,7 +595,7 @@ static ZxValue call(ZxRuntime *r, void *state, ZxValue request) {
   case TERMINAL_MEASURE: {
     char *font = zx_check_string(r, args, count, 0, NULL, "terminal.measure");
     Terminal metrics = {.font = terminal_font(font),
-                        .font_size = number(args, count, 1, 8, 72),
+                        .font_size = font_size(args, count, 1),
                         .width_scale = number(args, count, 2, 100, 200),
                         .height_scale = number(args, count, 3, 100, 200)};
     free(font);

@@ -22,7 +22,9 @@ typedef struct {
   cairo_surface_t *surface;
   bool monospace;
   uint32_t background;
-  int image, width, height, cell_width, cell_height, font_size;
+  int image, width, height, cell_width, cell_height;
+  double font_size;
+  int font_width;                /* The cell width without its scale. */
   int width_scale, height_scale; /* Cell size in percent of the font's own. */
   int pad_x, pad_y;              /* Keeps the text centered in larger cells. */
   char *font;

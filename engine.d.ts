@@ -17,6 +17,7 @@ export interface PaintOptions {
   boldIsBright?: boolean;
   cursorForeground?: number;
   textVisible?: boolean;
+  fontWidth?: number;
 }
 
 export type PaintCommand = (number | boolean | string)[];

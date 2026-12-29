@@ -17,7 +17,7 @@ static void zx_module_init(void) {
       "selectionForeground: number; selectionBackground: number; cursorShape: "
       "number; allowBold: boolean; monospace: boolean; blink: boolean; full?: "
       "boolean; scrollbar?: boolean; boldColor?: number; boldIsBright?: boolean; "
-      "cursorForeground?: number; textVisible?: boolean; }\n"
+      "cursorForeground?: number; textVisible?: boolean; fontWidth?: number; }\n"
       "export declare const textRules: (id: number, wordCharacters: string, rewrap: "
       "boolean, hyperlinks?: boolean, detectUrls?: boolean) => boolean;\n"
       "export type PaintCommand = (number | boolean | string)[];\n"

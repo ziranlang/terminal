@@ -281,21 +281,67 @@ bool window_send(const char *group, const char *text) {
   return post(group, message, fds, 1, 2000);
 }
 
-static void *reap(void *process) {
-  pid_t child = (pid_t)GPOINTER_TO_INT(process);
-  while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {
+typedef struct {
+  pthread_t thread;
+  pid_t child;
+  int process, stop;
+} Reaper;
+
+/* The receiver watches a moved process, but only its parent can release it. */
+static GPtrArray *reapers;
+static int reaper_stop = -1; /* Closing it ends every reaper. */
+
+static void *reap(void *data) {
+  Reaper *reaper = data;
+  struct pollfd wait[] = {{.fd = reaper->process, .events = POLLIN},
+                          {.fd = reaper->stop, .events = POLLIN}};
+  while (poll(wait, 2, -1) < 0 && errno == EINTR) {
   }
+  if (wait[0].revents) {
+    waitpid(reaper->child, NULL, WNOHANG);
+  }
+  close(reaper->process);
+  close(reaper->stop);
   return NULL;
 }
 
-/* The receiver watches the process, but only its parent can release it. */
-static void leave_child(Terminal *term) {
-  if (term->child > 0 && term->process_fd < 0) {
-    pthread_t thread;
-    if (!pthread_create(&thread, NULL, reap, GINT_TO_POINTER((int)term->child))) {
-      pthread_detach(thread);
-    }
+/* The runner can unload this library, so none of its threads may outlive it. */
+__attribute__((destructor)) static void stop_reapers(void) {
+  if (!reapers) {
+    return;
   }
+  close(reaper_stop);
+  for (guint i = 0; i < reapers->len; i++) {
+    Reaper *reaper = g_ptr_array_index(reapers, i);
+    pthread_join(reaper->thread, NULL);
+    g_free(reaper);
+  }
+  g_ptr_array_free(reapers, TRUE);
+}
+
+/* Takes the descriptor PROCESS of the child. */
+static void leave_child(pid_t child, int process) {
+  static int stopped = -1;
+  if (!reapers) {
+    int ends[2];
+    if (pipe2(ends, O_CLOEXEC) < 0) {
+      close(process);
+      return;
+    }
+    stopped = ends[0];
+    reaper_stop = ends[1];
+    reapers = g_ptr_array_new();
+  }
+  Reaper *reaper = g_new(Reaper, 1);
+  *reaper = (Reaper){
+      .child = child, .process = process, .stop = fcntl(stopped, F_DUPFD_CLOEXEC, 3)};
+  if (pthread_create(&reaper->thread, NULL, reap, reaper)) {
+    close(reaper->process);
+    close(reaper->stop);
+    g_free(reaper);
+    return;
+  }
+  g_ptr_array_add(reapers, reaper);
 }
 
 bool window_send_session(const char *group, const char *text, Terminal *term,
@@ -336,11 +382,13 @@ bool window_send_session(const char *group, const char *text, Terminal *term,
                        g_variant_new("(usba(ayaaybbaysiiiiuayay))", MESSAGE_VERSION,
                                      text, TRUE, &sessions),
                        fds, count, 10000);
-  if (process >= 0 && process != term->process_fd) {
+  bool own = process >= 0 && process != term->process_fd;
+  if (own && accepted) {
+    leave_child(term->child, process);
+  } else if (own) {
     close(process);
   }
   if (accepted) {
-    leave_child(term);
     window_forget(term);
   }
   return accepted;
