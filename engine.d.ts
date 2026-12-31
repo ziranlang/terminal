@@ -200,3 +200,5 @@ export declare function colorLevel(
 ): number;
 
 export declare function visibleText(arg0: string): string;
+
+export declare function columns16(arg0: string): number;

@@ -40,6 +40,18 @@ The renderer tracks visible row versions independently of `changes()` and
 Cursor, selection, link, joiner, decoration and palette changes invalidate
 the affected rows. `refresh(start, end)` explicitly rebuilds that range.
 
+Use `engine.columns16(text)` for Unicode 16 layout with narrow ambiguous
+characters. It measures plain text including controls (one column per control,
+with CRLF counted once). Use `visibleText` first for terminal escape sequences.
+The existing libvterm and xterm screen policies have different rules for
+flags, ligatures and presentation selectors and remain independent.
+
+Native clients can use `width16.h` for individual scalar widths or measure
+chunks from right to left with `zx_terminal_prepend16`. Keep the state across
+chunk boundaries. `tools/width16.py` derives the checked-in transitions from
+unicode-width 0.2.1 under the MIT license in `WIDTH-LICENSE.txt`. Only table
+regeneration uses Rust. Both native and ZX consumers run the C99 implementation.
+
 The xterm API starts in Unicode 6 mode. For Unicode 15.1 widths, register
 `unicode15` on each terminal that needs them. The provider shares the text
 module's tables for combining marks, East Asian widths and emoji sequences.
