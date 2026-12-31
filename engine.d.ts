@@ -202,3 +202,10 @@ export declare function colorLevel(
 export declare function visibleText(arg0: string): string;
 
 export declare function columns16(arg0: string): number;
+
+export declare function wrapEnds(
+  arg0: number[],
+  arg1: number,
+  arg2: number,
+  arg3: boolean
+): number[] | null;

@@ -3,7 +3,60 @@
 #include "color-level.h"
 #include "visible.h"
 #include "width16.h"
+#include "wrap.h"
 #include "../text/encoding.h"
+
+static int wrap_dimension(zx_value value, size_t *out) {
+  if (!zxv_is_number(value)) {
+    return 0;
+  }
+  double n = zxv_as_number(value);
+  if (!(n >= 0 && n <= 4294967295.0) || (double)(size_t)n != n) {
+    return 0;
+  }
+  *out = (size_t)n;
+  return 1;
+}
+
+static zx_value wrap_ends(zx_value metrics, zx_value first, zx_value rest,
+                          zx_value optimal) {
+  size_t initial, subsequent;
+  if (!zxv_is_array(metrics) || !wrap_dimension(first, &initial) ||
+      !wrap_dimension(rest, &subsequent)) {
+    return zxv_null();
+  }
+  double length = zxv_length(metrics);
+  if (length > SIZE_MAX / sizeof(ZxWrapFragment) || (size_t)length % 3) {
+    return zxv_null();
+  }
+  size_t count = (size_t)length / 3;
+  size_t capacity = count ? count : 1;
+  ZxWrapFragment *words = malloc(capacity * sizeof(ZxWrapFragment));
+  size_t *ends = malloc(capacity * sizeof(size_t));
+  if (!words || !ends) {
+    free(words);
+    free(ends);
+    return zxv_null();
+  }
+  for (size_t i = 0; i < count; i++) {
+    if (!wrap_dimension(zxv_get(metrics, zxv_number(i * 3)), &words[i].cells) ||
+        !wrap_dimension(zxv_get(metrics, zxv_number(i * 3 + 1)), &words[i].gap) ||
+        !wrap_dimension(zxv_get(metrics, zxv_number(i * 3 + 2)), &words[i].suffix)) {
+      free(words);
+      free(ends);
+      return zxv_null();
+    }
+  }
+  size_t n =
+      zx_terminal_wrap(words, count, initial, subsequent, zxv_truth(optimal), ends);
+  free(words);
+  zx_value out = n ? zxv_array() : zxv_null();
+  for (size_t i = 0; i < n; i++) {
+    zxv_set(out, zxv_number(i), zxv_number(ends[i]));
+  }
+  free(ends);
+  return out;
+}
 
 static zx_value columns16(zx_value text) {
   if (!zxv_is_string(text)) {
@@ -74,6 +127,8 @@ static zx_value color_level(zx_value values, zx_value tty, zx_value windows) {
 
 static void zx_module_init(void) {
   zxv_type_source(
+      "export declare const wrapEnds: (metrics: number[], first: number, rest: number, "
+      "optimal: boolean) => number[] | null;\n"
       "export declare const columns16: (text: string) => number;\n"
       "export declare const visibleText: (text: string) => string;\n"
       "export declare const colorLevel: (env: Record<string, string>, tty: boolean, "
@@ -149,6 +204,7 @@ static void zx_module_init(void) {
   zxv_load("./vendor/libvterm/src/mouse.c");
   zxv_load("./vt_state.c");
   zxv_load("./vt_screen.c");
+  zxv_export("wrapEnds", zxv_callback(wrap_ends));
   zxv_export("columns16", zxv_callback(columns16));
   zxv_export("visibleText", zxv_callback(visible_text));
   zxv_export("colorLevel", zxv_callback(color_level));

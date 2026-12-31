@@ -33,6 +33,8 @@
       "commands.h",
       "color-level.h",
       "visible.h",
+      "wrap.h",
+      "WRAP-LICENSE.txt",
       "width16.h",
       "width16-data.h",
       "WIDTH-LICENSE.txt",

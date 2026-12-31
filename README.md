@@ -40,6 +40,17 @@ The renderer tracks visible row versions independently of `changes()` and
 Cursor, selection, link, joiner, decoration and palette changes invalidate
 the affected rows. `refresh(start, end)` explicitly rebuilds that range.
 
+`engine.wrapEnds(metrics, first, rest, optimal)` chooses line breaks for
+measured fragments. Supply triples of content width, trailing space width and
+break-only suffix width in columns. The result holds exclusive fragment ends.
+Empty input gives `[0]`. Widths must be unsigned 32-bit integers. Invalid
+metrics or workspace allocation failure return `null`. Set `optimal` to
+`false` for greedy first fit, or `true` to balance lines using online SMAWK.
+The latter charges for overflow, ragged edges, short final lines and inserted
+hyphens. The VT screen wraps a stream as it arrives, so paragraph planning
+lives separately in `wrap.h`. Both algorithms use the same C99 code in native
+and ZX clients. See `WRAP-LICENSE.txt` for textwrap and smawk attribution.
+
 Use `engine.columns16(text)` for Unicode 16 layout with narrow ambiguous
 characters. It measures plain text including controls (one column per control,
 with CRLF counted once). Use `visibleText` first for terminal escape sequences.
