@@ -198,3 +198,5 @@ export declare function colorLevel(
   arg1: boolean,
   arg2: boolean
 ): number;
+
+export declare function visibleText(arg0: string): string;

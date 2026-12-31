@@ -32,6 +32,7 @@
       "boxes.h",
       "commands.h",
       "color-level.h",
+      "visible.h",
       "COLOR-LICENSE.txt",
       "terminal.h",
       "windows.h",

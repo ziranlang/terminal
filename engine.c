@@ -1,6 +1,34 @@
 #include <ziran_value.h>
 #include <stdlib.h>
 #include "color-level.h"
+#include "visible.h"
+#include "../text/encoding.h"
+
+static zx_value visible_text(zx_value text) {
+  if (!zxv_is_string(text)) {
+    zxv_throw(zxv_string("Expected terminal text"));
+  }
+  double length = zxv_length(text);
+  if (length > (SIZE_MAX - 1) / 3) {
+    zxv_throw(zxv_string("Terminal text too large"));
+  }
+  unsigned char *bytes = malloc((size_t)length * 3 + 1);
+  if (!bytes) {
+    zxv_throw(zxv_string("Terminal text allocation failed"));
+  }
+  size_t used = 0;
+  for (double at = 0; at < length;) {
+    unsigned code = zx_text_scalar(text, &at, length);
+    if (code >= 0xd800 && code <= 0xdfff) {
+      code = 0xfffd;
+    }
+    used += zx_text_utf8_sequence(code, bytes + used);
+  }
+  size_t count = zx_terminal_visible(bytes, used);
+  zx_value result = zxv_string_from_utf8((const char *)bytes, count);
+  free(bytes);
+  return result;
+}
 
 typedef struct {
   zx_value values;
@@ -25,6 +53,7 @@ static zx_value color_level(zx_value values, zx_value tty, zx_value windows) {
 
 static void zx_module_init(void) {
   zxv_type_source(
+      "export declare const visibleText: (text: string) => string;\n"
       "export declare const colorLevel: (env: Record<string, string>, tty: boolean, "
       "windows: boolean) => number;\n"
       "export interface Cell { chars: number[]; width: number; foreground: "
@@ -98,6 +127,7 @@ static void zx_module_init(void) {
   zxv_load("./vendor/libvterm/src/mouse.c");
   zxv_load("./vt_state.c");
   zxv_load("./vt_screen.c");
+  zxv_export("visibleText", zxv_callback(visible_text));
   zxv_export("colorLevel", zxv_callback(color_level));
   zxv_export("create", zxv_import("./vt.c", "terminal_engine_create"));
   zxv_export("close", zxv_import("./vt.c", "terminal_engine_close"));

@@ -79,6 +79,14 @@ and screen until closed.
 
 ## Display-free engine
 
+`visibleText(text)` strips terminal commands and control characters while
+keeping printable text, tabs and newlines. Use it for complete strings such
+as log messages. Incomplete commands at the end are discarded. The C99
+`zx_terminal_visible` function in `visible.h` compacts valid UTF-8 in place
+and returns the output byte count. This uses the DEC state transitions for
+plain text, including UTF-8 C1 controls, without creating a libvterm screen
+or buffering payloads. The screen engine remains responsible for rendering.
+
 `colorLevel(env, tty, windows)` reports 0 for no color, 1 for basic ANSI,
 2 for 256 colors and 3 for true color. Supply a string map, the output stream's
 terminal status and whether Windows conventions apply. A positive forced level
