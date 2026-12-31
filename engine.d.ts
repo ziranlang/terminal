@@ -209,3 +209,5 @@ export declare function wrapEnds(
   arg2: number,
   arg3: boolean
 ): number[] | null;
+
+export declare function wrapWords(arg0: string, arg1: boolean): number[];

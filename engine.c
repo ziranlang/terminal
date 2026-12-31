@@ -4,6 +4,7 @@
 #include "visible.h"
 #include "width16.h"
 #include "wrap.h"
+#include "wrap-words.h"
 #include "../text/encoding.h"
 
 static int wrap_dimension(zx_value value, size_t *out) {
@@ -78,7 +79,7 @@ static zx_value columns16(zx_value text) {
   return zxv_number(width);
 }
 
-static zx_value visible_text(zx_value text) {
+static unsigned char *terminal_bytes(zx_value text, size_t *size) {
   if (!zxv_is_string(text)) {
     zxv_throw(zxv_string("Expected terminal text"));
   }
@@ -98,6 +99,29 @@ static zx_value visible_text(zx_value text) {
     }
     used += zx_text_utf8_sequence(code, bytes + used);
   }
+  *size = used;
+  return bytes;
+}
+
+static zx_value wrap_words(zx_value text, zx_value ascii) {
+  size_t used;
+  unsigned char *bytes = terminal_bytes(text, &used);
+  ZxWrapCursor it = {0};
+  ZxWrapWord word;
+  zx_value out = zxv_array();
+  double i = 0;
+  while (zx_terminal_wrap_word(bytes, used, zxv_truth(ascii), &it, &word)) {
+    zxv_set(out, zxv_number(i++), zxv_number(word.cells));
+    zxv_set(out, zxv_number(i++), zxv_number(it.end - word.end));
+    zxv_set(out, zxv_number(i++), zxv_number(0));
+  }
+  free(bytes);
+  return out;
+}
+
+static zx_value visible_text(zx_value text) {
+  size_t used;
+  unsigned char *bytes = terminal_bytes(text, &used);
   size_t count = zx_terminal_visible(bytes, used);
   zx_value result = zxv_string_from_utf8((const char *)bytes, count);
   free(bytes);
@@ -127,6 +151,7 @@ static zx_value color_level(zx_value values, zx_value tty, zx_value windows) {
 
 static void zx_module_init(void) {
   zxv_type_source(
+      "export declare const wrapWords: (text: string, ascii: boolean) => number[];\n"
       "export declare const wrapEnds: (metrics: number[], first: number, rest: number, "
       "optimal: boolean) => number[] | null;\n"
       "export declare const columns16: (text: string) => number;\n"
@@ -204,6 +229,7 @@ static void zx_module_init(void) {
   zxv_load("./vendor/libvterm/src/mouse.c");
   zxv_load("./vt_state.c");
   zxv_load("./vt_screen.c");
+  zxv_export("wrapWords", zxv_callback(wrap_words));
   zxv_export("wrapEnds", zxv_callback(wrap_ends));
   zxv_export("columns16", zxv_callback(columns16));
   zxv_export("visibleText", zxv_callback(visible_text));

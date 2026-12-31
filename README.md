@@ -40,6 +40,13 @@ The renderer tracks visible row versions independently of `changes()` and
 Cursor, selection, link, joiner, decoration and palette changes invalidate
 the affected rows. `refresh(start, end)` explicitly rebuilds that range.
 
+`engine.wrapWords(text, ascii)` returns flat measurement triples for `wrapEnds`
+from a single line. Set `ascii` to split only on runs of spaces. Unicode mode
+uses Ziran text's Unicode 15 line breaks, keeping hyphens for a later splitter.
+Each triple counts visible scalar columns, trailing ASCII spaces and a zero
+suffix. CSI and OSC sequences consume no columns. Native `wrap-words.h` also
+returns the original UTF-8 byte ranges and can split oversized words by width.
+
 `engine.wrapEnds(metrics, first, rest, optimal)` chooses line breaks for
 measured fragments. Supply triples of content width, trailing space width and
 break-only suffix width in columns. The result holds exclusive fragment ends.
