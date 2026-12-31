@@ -1,7 +1,32 @@
 #include <ziran_value.h>
+#include <stdlib.h>
+#include "color-level.h"
+
+typedef struct {
+  zx_value values;
+  char *last;
+} ColorEnvironment;
+
+static const char *color_lookup(void *context, const char *name) {
+  ColorEnvironment *env = context;
+  free(env->last);
+  zx_value value = zxv_get(env->values, zxv_string(name));
+  env->last = zxv_is_string(value) ? zxv_utf8(value) : NULL;
+  return env->last;
+}
+
+static zx_value color_level(zx_value values, zx_value tty, zx_value windows) {
+  ColorEnvironment env = {values, NULL};
+  int level =
+      zx_terminal_color_level(zxv_truth(tty), zxv_truth(windows), color_lookup, &env);
+  free(env.last);
+  return zxv_number(level);
+}
 
 static void zx_module_init(void) {
   zxv_type_source(
+      "export declare const colorLevel: (env: Record<string, string>, tty: boolean, "
+      "windows: boolean) => number;\n"
       "export interface Cell { chars: number[]; width: number; foreground: "
       "number; background: number; attributes: number; hyperlink: string | "
       "null; selected: boolean; defaultBackground: boolean; }\n"
@@ -73,6 +98,7 @@ static void zx_module_init(void) {
   zxv_load("./vendor/libvterm/src/mouse.c");
   zxv_load("./vt_state.c");
   zxv_load("./vt_screen.c");
+  zxv_export("colorLevel", zxv_callback(color_level));
   zxv_export("create", zxv_import("./vt.c", "terminal_engine_create"));
   zxv_export("close", zxv_import("./vt.c", "terminal_engine_close"));
   zxv_export("feed", zxv_import("./vt.c", "terminal_engine_feed"));

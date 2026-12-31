@@ -192,3 +192,9 @@ export declare function feed(arg0: number, arg1: number[]): boolean;
 export declare function close(arg0: number): void;
 
 export declare function create(arg0: number, arg1: number, arg2: number): number;
+
+export declare function colorLevel(
+  arg0: Record<string, string>,
+  arg1: boolean,
+  arg2: boolean
+): number;

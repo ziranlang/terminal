@@ -79,6 +79,17 @@ and screen until closed.
 
 ## Display-free engine
 
+`colorLevel(env, tty, windows)` reports 0 for no color, 1 for basic ANSI,
+2 for 256 colors and 3 for true color. Supply a string map, the output stream's
+terminal status and whether Windows conventions apply. A positive forced level
+wins over `NO_COLOR` and redirected output. Without a force, `TERM=dumb`
+disables color. Windows assumes ANSI unless `TERM` is `cygwin` or `dumb`.
+
+The engine shares `color-level.h` with native callers. PTY setup configures
+a child shell, so output capability detection lives alongside palette handling.
+The C99 policy adapts supports-color and is_ci (see `COLOR-LICENSE.txt`).
+Only the host reads environment variables or probes file descriptors.
+
 ```ts
 import {
   create, feed, utf8, snapshot, find, selection, output, close

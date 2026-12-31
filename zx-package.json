@@ -31,6 +31,8 @@
     "include": [
       "boxes.h",
       "commands.h",
+      "color-level.h",
+      "COLOR-LICENSE.txt",
       "terminal.h",
       "windows.h",
       "vendor/libvterm/LICENSE",
