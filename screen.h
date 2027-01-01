@@ -468,4 +468,6 @@ static inline int zx_screen_frame(ZxScreen *s) {
   s->known = !s->failed;
   return !s->failed;
 }
+
+#include "screen-diff.h"
 #endif

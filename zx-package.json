@@ -38,6 +38,7 @@
       "commands.h",
       "keys.h",
       "screen.h",
+      "screen-diff.h",
       "text-bytes.h",
       "color-level.h",
       "visible.h",
