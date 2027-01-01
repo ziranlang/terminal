@@ -16,6 +16,10 @@
       "source": "xterm.c",
       "kind": "library"
     },
+    "tui": {
+      "source": "tui.c",
+      "kind": "library"
+    },
     "view": {
       "source": "view.c",
       "kind": "library"
@@ -32,6 +36,9 @@
     "include": [
       "boxes.h",
       "commands.h",
+      "keys.h",
+      "screen.h",
+      "text-bytes.h",
       "color-level.h",
       "visible.h",
       "wrap.h",

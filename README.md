@@ -13,6 +13,7 @@ runner and in the browser.
 | `engine` | VT replay, screen, history, Find, input/reply encoding — display-free, identical native/browser |
 | `terminal` | Portable session controller; its Linux provider owns only child processes, PTY I/O, font metrics/rasterization, image storage, config and clipboard |
 | `xterm` | xterm.js 6 API, extension callbacks, buffer access and interactive Ziran elements on the shared engine |
+| `tui` | Text interfaces for programs that run in a terminal: a screen of cells, the smallest update, keys, mouse and paste |
 | `view` | `TerminalView` is a C component that polls, resizes, paints and routes input |
 
 `ziran/terminal/xterm` exposes `new Terminal(options)` in TypeScript,
@@ -30,10 +31,37 @@ instead of managing a WebGL atlas. The examples in `examples/frameworks/xterm`
 (with `.tsx`, `.lua` and `.c` extensions in the core checkout) show the same
 local echo, ANSI color and scrollback interactions on each frontend.
 
-The four public entries are C99 modules. Their `zx_module_init` functions
+The five public entries are C99 modules. Their `zx_module_init` functions
 publish the same typed ZX values to all three frontends. The `*.types.d.ts`
 files contain compile-time shapes only. Regenerate editor declarations from
 the SDK root with `npm run bindings -- modules/terminal`.
+
+`ziran/terminal/tui` is the other side of a terminal: programs draw with it.
+
+```ts
+import * as tui from "ziran/terminal/tui";
+
+const screen = tui.createScreen(80, 24);
+tui.box(screen, 0, 0, 80, 23, "round", { color: 8 });
+tui.put(screen, 2, 1, "Hello", { bold: true, color: "#ff8800" });
+const bytes = tui.frame(screen); // Send this to the terminal.
+```
+
+Draw the whole picture each time. `frame` returns only what changed since the
+last one, and `""` when nothing did. Wide characters keep their two cells, and
+control characters in drawn text never reach the terminal. Positions start at
+zero and may lie outside the screen. `createInput` and `read` turn what the
+terminal sends into keys, pasted text, mouse and focus events. Call `flush`
+after a pause, which tells the Escape key from the start of a longer sequence.
+`enter` and `leave` return the text that starts and ends full screen use. `wrap`,
+`cut` and `columnsOf` measure text in cells. The third argument of `createScreen`
+limits colors to 0 (none), 1 (16), 2 (256) or 3 (all), as `colorLevel` in
+`engine` reports them.
+
+This entry does no input or output. Connect it to the program's own terminal
+with `ziran/process/console`, or to the `xterm` entry in an app. C programs can
+include `screen.h` and `keys.h`. `python3 tests/tui.py` compares thousands of
+random frames with what libvterm shows.
 
 The renderer tracks visible row versions independently of `changes()` and
 `paint()`. It reuses unchanged nodes, including rows that move on scroll.
