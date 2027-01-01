@@ -22,6 +22,13 @@ enum {
   ZX_SCREEN_UNDERLINE = 8,
   ZX_SCREEN_REVERSE = 16,
   ZX_SCREEN_STRIKE = 32,
+  ZX_SCREEN_SLOW_BLINK = 64,
+  ZX_SCREEN_RAPID_BLINK = 128,
+  /* Select one underline form. Plain ZX_SCREEN_UNDERLINE uses SGR 4. */
+  ZX_SCREEN_UNDERLINE_DOUBLE = 256,
+  ZX_SCREEN_UNDERLINE_CURLY = 512,
+  ZX_SCREEN_UNDERLINE_DOTTED = 1024,
+  ZX_SCREEN_UNDERLINE_DASHED = 2048,
   ZX_SCREEN_MAX = 4096,  /* Columns and rows. */
   ZX_SCREEN_CLUSTER = 20 /* Bytes of one character with its marks. */
 };
@@ -253,6 +260,13 @@ static inline void zx_screen_box(ZxScreen *s, int x, int y, int columns, int row
 }
 
 static inline void zx_screen_send(ZxScreen *s, const void *bytes, size_t size) {
+  if (!size || s->failed) {
+    return;
+  }
+  if (size > SIZE_MAX / 2 - s->size) {
+    s->failed = 1;
+    return;
+  }
   if (s->room - s->size < size) {
     size_t room = (s->size + size) * 2;
     char *grown = realloc(s->out, room);
@@ -338,9 +352,10 @@ static inline int zx_screen_same_style(ZxScreenStyle a, ZxScreenStyle b) {
 }
 
 static inline void zx_screen_send_style(ZxScreen *s, ZxScreenStyle style) {
-  static const char *const marks[] = {";1", ";2", ";3", ";4", ";7", ";9"};
+  static const char *const marks[] = {";1", ";2", ";3",   ";4",   ";7",   ";9",
+                                      ";5", ";6", ";4:2", ";4:3", ";4:4", ";4:5"};
   zx_screen_send_text(s, "\033[0");
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 12; i++) {
     if (style.marks >> i & 1) {
       zx_screen_send_text(s, marks[i]);
     }
@@ -470,4 +485,5 @@ static inline int zx_screen_frame(ZxScreen *s) {
 }
 
 #include "screen-diff.h"
+#include "screen-output.h"
 #endif

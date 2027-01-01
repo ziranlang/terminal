@@ -1,5 +1,4 @@
 #include "../screen.h"
-#include "../screen-output.h"
 #include <assert.h>
 
 #define RESET "\033[39m\033[49m\033[0m"
@@ -27,6 +26,11 @@ int main(void) {
   zx_screen_modifiers(&s, 192, 64);
   expect(&s, "\033[22m\033[2m\033[22m\033[1m\033[25m\033[6m\033[25m");
 
+  zx_screen_modifiers(&s, 0, ZX_SCREEN_UNDERLINE_DOUBLE);
+  zx_screen_modifiers(&s, ZX_SCREEN_UNDERLINE_DOUBLE, ZX_SCREEN_UNDERLINE_CURLY);
+  zx_screen_modifiers(&s, ZX_SCREEN_UNDERLINE_CURLY, ZX_SCREEN_UNDERLINE_DOTTED);
+  zx_screen_modifiers(&s, ZX_SCREEN_UNDERLINE_DOTTED, ZX_SCREEN_UNDERLINE_DASHED);
+  expect(&s, "\033[4:2m\033[24m\033[4:3m\033[24m\033[4:4m\033[24m\033[4:5m");
   const ZxScreenStyle ink = {9, ZX_SCREEN_RGB | 0x00ff10, ZX_SCREEN_BOLD};
   const ZxScreenStyle paper = {9, 230, ZX_SCREEN_BOLD};
   const ZxScreenCommand commands[] = {
@@ -41,7 +45,7 @@ int main(void) {
              "\033[2;1H\033[38;5;9;48;5;230mc" CLOSE
              "\033[2;5H\033[22m\033[39;49m\033]8;;new\ad" CLOSE
              "\033[1m\033[38;5;9;48;2;0;255;16me\033[0m\033[48;5;230m\033[K"
-             "\033[1m\033]8;;end\a界\033[2;10Hf" CLOSE RESET);
+             "\033[1m\033[38;5;9;48;5;230m\033]8;;end\a界\033[2;10Hf" CLOSE RESET);
   s.colors = 0;
   zx_screen_output(&s, commands, count);
   expect(&s, "\033[1;1H\033[1m\033]8;;url\aab\033[2;1Hc" CLOSE

@@ -63,6 +63,14 @@ with `ziran/process/console`, or to the `xterm` entry in an app. C programs can
 include `screen.h` and `keys.h`. `python3 tests/tui.py` compares thousands of
 random frames with what libvterm shows.
 
+C clients that already own their buffers can call `zx_screen_diff` on pairs of
+cell widths and comparison flags. Send row clears first, then marked cells in
+row order. `zx_screen_output` appends those commands to a zero-initialized
+`ZxScreen` without taking over the cursor or starting a synchronized update.
+Use trusted text and OSC 8 destinations, which are passed through verbatim.
+Set `colors` to 3 for indexed and RGB output or 0 to suppress colors. Check
+`failed` before writing `size` bytes from `out` and call `zx_screen_free` when done.
+
 The renderer tracks visible row versions independently of `changes()` and
 `paint()`. It reuses unchanged nodes, including rows that move on scroll.
 Cursor, selection, link, joiner, decoration and palette changes invalidate

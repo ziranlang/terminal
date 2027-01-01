@@ -39,6 +39,7 @@
       "keys.h",
       "screen.h",
       "screen-diff.h",
+      "screen-output.h",
       "text-bytes.h",
       "color-level.h",
       "visible.h",

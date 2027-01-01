@@ -1,8 +1,6 @@
 #ifndef ZIRAN_TERMINAL_SCREEN_OUTPUT_H
 #define ZIRAN_TERMINAL_SCREEN_OUTPUT_H
 
-enum { ZX_SCREEN_SLOW_BLINK = 64, ZX_SCREEN_RAPID_BLINK = 128 };
-
 /* Borrowed, trusted bytes. NULL text clears to the end of the line. */
 typedef struct ZxScreenCommand {
   const char *text, *link;
@@ -25,7 +23,9 @@ static inline void zx_screen_modifiers(ZxScreen *s, uint32_t from, uint32_t to) 
   if (removed & ZX_SCREEN_ITALIC) {
     zx_screen_send_text(s, "\033[23m");
   }
-  if (removed & ZX_SCREEN_UNDERLINE) {
+  if (removed &
+      (ZX_SCREEN_UNDERLINE | ZX_SCREEN_UNDERLINE_DOUBLE | ZX_SCREEN_UNDERLINE_CURLY |
+       ZX_SCREEN_UNDERLINE_DOTTED | ZX_SCREEN_UNDERLINE_DASHED)) {
     zx_screen_send_text(s, "\033[24m");
   }
   if (removed & ZX_SCREEN_STRIKE) {
@@ -45,6 +45,15 @@ static inline void zx_screen_modifiers(ZxScreen *s, uint32_t from, uint32_t to) 
   }
   if (added & ZX_SCREEN_UNDERLINE) {
     zx_screen_send_text(s, "\033[4m");
+  }
+  if (added & ZX_SCREEN_UNDERLINE_DOUBLE) {
+    zx_screen_send_text(s, "\033[4:2m");
+  } else if (added & ZX_SCREEN_UNDERLINE_CURLY) {
+    zx_screen_send_text(s, "\033[4:3m");
+  } else if (added & ZX_SCREEN_UNDERLINE_DOTTED) {
+    zx_screen_send_text(s, "\033[4:4m");
+  } else if (added & ZX_SCREEN_UNDERLINE_DASHED) {
+    zx_screen_send_text(s, "\033[4:5m");
   }
   if (added & ZX_SCREEN_DIM) {
     zx_screen_send_text(s, "\033[2m");
@@ -92,8 +101,7 @@ static inline void zx_screen_output(ZxScreen *s, const ZxScreenCommand *commands
     }
     if (!c->text) {
       zx_screen_send_text(s, "\033[0m");
-      /* A clear updates the cached background and marks only. */
-      style.marks = 0;
+      style = zx_screen_plain;
       style.background = c->style.background;
       if (s->colors) {
         zx_screen_send_text(s, "\033[");
