@@ -28,7 +28,7 @@
   "dependencies": {
     "ziran/text": "23a98000760f2c4b9027ba8a07adbe65f720ca92",
     "ziran/color": "feefa1a39f1b20cbce4cf2668e7f13362c5e4c34",
-    "ziran/namespace": "5da35f667b1b049e5cb7c033b90f33e98024c48a"
+    "ziran/namespace": "e3318eed580f4a2f76448cd6fed0cdf5a0195f56"
   },
   "hosts": {
     "service": "service.json",
