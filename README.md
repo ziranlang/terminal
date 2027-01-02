@@ -389,3 +389,13 @@ The session entry also provides `parseColor(text)` for desktop color options.
 It returns a packed RGB number for CSS and X11 names (including numbered shades)
 or `#RGB`, `#RRGGBB`, `#RRRGGGBBB` and `#RRRRGGGGBBBB`. Invalid input returns
 `-1`. Name resolution uses the shared `ziran/color` table.
+
+### Two-stroke shortcuts
+
+`chords.h` routes decoded keys in declaration order. `keys.h` decodes terminal
+bytes and does not track shortcut contexts. This independent C99 implementation
+uses caller-owned rows and state, with no allocation, host clock or library
+dependency. Unlike a line editor such as GNU Readline, it can also select the
+active completion for a shortcut menu without consuming input. No external code
+was imported. Run the `g g` and persistent leader examples with
+`cc -std=c99 tests/chords.c -o /tmp/terminal-chords && /tmp/terminal-chords`.
