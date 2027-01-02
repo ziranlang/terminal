@@ -416,3 +416,16 @@ provides Unicode clipping and border drawing, so the example reuses those
 operations directly. The geometry is independent C99 with no external code.
 Run `cc -std=c99 tests/widgets.c -o build/widgets && build/widgets` to draw and
 check a rounded list, scroll it to the last page and test narrow footers.
+
+### Styled lines
+
+`styled-line.h` renders unwrapped UTF-8 spans into positioned cell writes for
+hosts that keep their own buffers. Supply one `ZxLineCell` per available column
+and fresh span styles for each call. The renderer borrows the text and resolves
+colors and modifiers in the supplied span array. It reuses the Unicode 16
+cluster and width routines in `screen.h`. Unlike `zx_screen_put`, it leaves
+wide tails untouched and preserves arbitrary-length clusters as byte ranges.
+The behavior follows Ratatui 0.30.2 (MIT) unwrapped paragraphs, including
+halfwidth sound marks. No third-party source was imported.
+
+Run the key hint example with `cc -std=c99 tests/styled-line.c -o /tmp/styled-line && /tmp/styled-line`.
