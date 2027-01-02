@@ -399,3 +399,9 @@ dependency. Unlike a line editor such as GNU Readline, it can also select the
 active completion for a shortcut menu without consuming input. No external code
 was imported. Run the `g g` and persistent leader examples with
 `cc -std=c99 tests/chords.c -o /tmp/terminal-chords && /tmp/terminal-chords`.
+
+`search.h` advances a bounded search through paged terminal scrollback and
+selects entry-relative byte ranges. Unlike contiguous text search, the host
+can supply one lazy layout at a time and resume after a history splice.
+It uses no allocation or callbacks. Run the example with
+`cc -std=c99 tests/search.c -o build/search && build/search`.
