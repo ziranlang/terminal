@@ -405,3 +405,14 @@ selects entry-relative byte ranges. Unlike contiguous text search, the host
 can supply one lazy layout at a time and resume after a history splice.
 It uses no allocation or callbacks. Run the example with
 `cc -std=c99 tests/search.c -o build/search && build/search`.
+
+### Panels and scrolling text
+
+`widgets.h` lays out a padded panel with an optional title, a scrolling body
+and a footer. `zx_widget_pack` fits measured labels in priority order. The
+layout works with styled rows from `wrap-words.h` or an existing host buffer.
+It uses cell coordinates and borrows no text after returning. `screen.h` already
+provides Unicode clipping and border drawing, so the example reuses those
+operations directly. The geometry is independent C99 with no external code.
+Run `cc -std=c99 tests/widgets.c -o build/widgets && build/widgets` to draw and
+check a rounded list, scroll it to the last page and test narrow footers.
